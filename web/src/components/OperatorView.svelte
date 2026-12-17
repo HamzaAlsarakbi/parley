@@ -53,6 +53,7 @@
 
     <section class="panel">
       <div class="panel-head"><h2>Active invites</h2></div>
+      <div class="tbl-wrap">
       <table class="tbl">
         <thead>
           <tr><th>For</th><th>Invite link</th><th>Expires</th><th></th></tr>
@@ -64,10 +65,10 @@
             {#each store.invites as inv (inv.id)}
               {@const url = inv.url || (inv.code ? `${window.location.origin}/invite/${inv.code}` : "Shown once at creation")}
               <tr>
-                <td>{inv.forName}</td>
-                <td class="mono" style="color:var(--silver)">{url}</td>
-                <td class="mono" style="color:var(--ash)">{inv.expires}</td>
-                <td style="text-align:right">
+                <td style="white-space:nowrap">{inv.forName}</td>
+                <td class="mono url-cell" title={url}>{url}</td>
+                <td class="mono" style="color:var(--ash);white-space:nowrap">{inv.expires}</td>
+                <td style="text-align:right;white-space:nowrap">
                   <div style="display:flex;gap:6px;justify-content:flex-end">
                     {#if inv.url || inv.code}
                       <button class="btn xs" onclick={() => store.copy(url)}>Copy</button>
@@ -80,6 +81,7 @@
           {/if}
         </tbody>
       </table>
+      </div>
     </section>
 
     <section class="panel">
@@ -120,6 +122,16 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+  }
+  .tbl-wrap {
+    overflow-x: auto;
+  }
+  .url-cell {
+    color: var(--silver);
+    max-width: 380px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .inv-form {
     display: flex;

@@ -51,6 +51,44 @@ fn is_blocked_v6(ip: Ipv6Addr) -> bool {
         || (seg[0] == 0x2001 && seg[1] == 0x0db8)
 }
 
+/// Redacts secret path/query credentials from a webhook URL before returning it to the UI.
+pub fn mask_webhook_url(raw: &str) -> String {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return "https://•••".to_string();
+    };
+    let host = url.host_str().unwrap_or("webhook").to_ascii_lowercase();
+    let segs: Vec<&str> = url
+        .path_segments()
+        .map(|s| s.filter(|p| !p.is_empty()).collect())
+        .unwrap_or_default();
+
+    if host == "discord.com" || host == "discordapp.com" || host.ends_with(".discord.com") {
+        // /api/webhooks/{id}/{token}
+        if segs.len() >= 3 && segs[0] == "api" && segs[1] == "webhooks" {
+            let id = segs[2];
+            let id_short = if id.len() > 6 { &id[..6] } else { id };
+            return format!("https://{host}/api/webhooks/{id_short}…/••••");
+        }
+        return format!("https://{host}/api/webhooks/••••");
+    }
+
+    if host == "api.telegram.org" {
+        // /bot{token}/{method}
+        let method = segs.get(1).copied().unwrap_or("sendMessage");
+        return format!("https://api.telegram.org/bot••••/{method}");
+    }
+
+    if let Some(first) = segs.first() {
+        let prefix: String = first.chars().take(8).collect();
+        if first.chars().count() > 8 || segs.len() > 1 || url.query().is_some() {
+            return format!("https://{host}/{prefix}…");
+        }
+        return format!("https://{host}/{first}");
+    }
+
+    format!("https://{host}/••••")
+}
+
 /// Validates webhook URL syntax, HTTPS scheme, and hostname allowlist before storing or delivering.
 pub fn validate_webhook_url(raw: &str, allowlist: &[String]) -> Result<Url> {
     let url = Url::parse(raw.trim()).map_err(|_| anyhow::anyhow!("Invalid webhook URL"))?;
@@ -198,5 +236,20 @@ mod tests {
         assert!(validate_webhook_url("https://evil.example/hook", &allow).is_err());
         assert!(validate_webhook_url("https://169.254.169.254/latest/meta-data", &allow).is_err());
         assert!(validate_webhook_url("https://user:pass@ntfy.sh/topic", &allow).is_err());
+    }
+
+    #[test]
+    fn masks_webhook_secrets_for_display() {
+        let discord = mask_webhook_url(
+            "https://discord.com/api/webhooks/1583157487295795240/superSecretTokenXYZ",
+        );
+        assert!(!discord.contains("superSecretTokenXYZ"));
+        assert!(discord.starts_with("https://discord.com/api/webhooks/158315"));
+
+        let tg = mask_webhook_url(
+            "https://api.telegram.org/bot123456:ABC-SECRET/sendMessage?chat_id=999",
+        );
+        assert!(!tg.contains("ABC-SECRET"));
+        assert_eq!(tg, "https://api.telegram.org/bot••••/sendMessage");
     }
 }

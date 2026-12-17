@@ -5,7 +5,7 @@ use crate::auth::{
 use crate::db::random_token;
 use crate::error::{ApiError, ApiResult};
 use crate::events::BusEvent;
-use crate::ssrf::{send_metadata_webhook, validate_webhook_url};
+use crate::ssrf::{mask_webhook_url, send_metadata_webhook, validate_webhook_url};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -1421,7 +1421,15 @@ pub async fn list_webhooks(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
 ) -> ApiResult<Json<Value>> {
-    let webhooks = state.db.list_webhooks(&auth.user.id)?;
+    let webhooks: Vec<_> = state
+        .db
+        .list_webhooks(&auth.user.id)?
+        .into_iter()
+        .map(|mut w| {
+            w.url = mask_webhook_url(&w.url);
+            w
+        })
+        .collect();
     Ok(Json(
         json!({ "webhooks": webhooks, "allowlist": state.config.webhook_allowlist }),
     ))
@@ -1448,10 +1456,11 @@ pub async fn create_webhook(
     }
     validate_webhook_url(&req.url, &state.config.webhook_allowlist)
         .map_err(|e| ApiError::unprocessable("invalid_webhook_url", e.to_string()))?;
-    let wh = state
+    let mut wh = state
         .db
         .create_webhook(&auth.user.id, name, req.url.trim(), &req.events)
         .map_err(|e| ApiError::unprocessable("webhook_limit", e.to_string()))?;
+    wh.url = mask_webhook_url(&wh.url);
     Ok((StatusCode::CREATED, Json(json!({ "webhook": wh }))))
 }
 

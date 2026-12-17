@@ -27,6 +27,20 @@
   );
   const installCmd = $derived(`curl -fsSL ${origin}/install.sh | sh && parley login ${origin}`);
 
+  function webhookProvider(url: string): string {
+    const u = url.toLowerCase();
+    if (u.includes("discord.com") || u.includes("discordapp.com")) return "Discord";
+    if (u.includes("api.telegram.org")) return "Telegram";
+    if (u.includes("ntfy.sh")) return "ntfy";
+    return "Webhook";
+  }
+
+  function webhookStatusTone(status: string): "live" | "danger" | "neutral" {
+    if (status.startsWith("2")) return "live";
+    if (status.startsWith("ERR")) return "danger";
+    return "neutral";
+  }
+
   async function openCreateToken() {
     store.createdToken = null;
     newDeviceName = "";
@@ -69,39 +83,41 @@
         <h2>Device and MCP tokens</h2>
         <button class="btn sm seal" onclick={openCreateToken}>Create MCP token</button>
       </div>
-      <table class="tbl">
-        <thead>
-          <tr><th>Device</th><th>Prefix</th><th>Last used</th><th></th></tr>
-        </thead>
-        <tbody>
-          {#if store.devices.length === 0}
-            <tr>
-              <td colspan="4" style="color:var(--ash)">No device tokens yet. Create one for hosted MCP or run <code>parley login</code>.</td>
-            </tr>
-          {:else}
-            {#each store.devices as d (d.id)}
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead>
+            <tr><th>Device</th><th>Prefix</th><th>Last used</th><th></th></tr>
+          </thead>
+          <tbody>
+            {#if store.devices.length === 0}
               <tr>
-                <td>{d.name}</td>
-                <td class="mono" style="color:var(--ash)">{d.prefix}</td>
-                <td class="mono" style="color:var(--silver)">{d.lastUsed}</td>
-                <td style="text-align:right">
-                  <button class="btn xs danger" onclick={() => store.revokeDevice(d.id)}>Revoke</button>
-                </td>
+                <td colspan="4" style="color:var(--ash)">No device tokens yet. Create one for hosted MCP or run <code>parley login</code>.</td>
               </tr>
-            {/each}
-          {/if}
-        </tbody>
-      </table>
+            {:else}
+              {#each store.devices as d (d.id)}
+                <tr>
+                  <td>{d.name}</td>
+                  <td class="mono" style="color:var(--ash);white-space:nowrap">{d.prefix}</td>
+                  <td class="mono" style="color:var(--silver);white-space:nowrap">{d.lastUsed}</td>
+                  <td style="text-align:right;white-space:nowrap">
+                    <button class="btn xs danger" onclick={() => store.revokeDevice(d.id)}>Revoke</button>
+                  </td>
+                </tr>
+              {/each}
+            {/if}
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <section class="panel">
       <div class="panel-head">
-        <h2>Allowlisted webhooks</h2>
-        <div style="display:flex;align-items:center;gap:10px">
-          <button class="btn sm" onclick={() => (showAddWebhook = !showAddWebhook)}>
-            {showAddWebhook ? "Cancel" : "Add webhook"}
-          </button>
+        <div>
+          <h2>Allowlisted webhooks</h2>
         </div>
+        <button class="btn sm" onclick={() => (showAddWebhook = !showAddWebhook)}>
+          {showAddWebhook ? "Cancel" : "Add webhook"}
+        </button>
       </div>
 
       {#if showAddWebhook}
@@ -134,39 +150,42 @@
         </form>
       {/if}
 
-      <table class="tbl">
-        <thead>
-          <tr><th>Name</th><th>Endpoint (metadata-only)</th><th>Events</th><th>Status</th><th></th></tr>
-        </thead>
-        <tbody>
-          {#if store.webhooks.length === 0}
-            <tr>
-              <td colspan="5" style="color:var(--ash)">No webhooks configured. Add a Discord, Telegram, or ntfy endpoint to receive metadata-only alerts and pings.</td>
-            </tr>
-          {:else}
-            {#each store.webhooks as w (w.id)}
-              <tr>
-                <td>{w.name}</td>
-                <td class="mono" style="font-size:12px;color:var(--ash)">{w.url}</td>
-                <td>
-                  <div style="display:flex;gap:5px;flex-wrap:wrap">
-                    {#each w.events as ev}
-                      <span class="badge">{ev}</span>
-                    {/each}
-                  </div>
-                </td>
-                <td class="mono" style="color:var(--live)">{w.lastStatus}</td>
-                <td style="text-align:right">
-                  <div style="display:flex;gap:6px;justify-content:flex-end">
-                    <button class="btn xs" onclick={() => store.testWebhook(w.id)}>Test</button>
-                    <button class="btn xs danger" onclick={() => store.deleteWebhook(w.id)}>Delete</button>
-                  </div>
-                </td>
-              </tr>
-            {/each}
-          {/if}
-        </tbody>
-      </table>
+      {#if store.webhooks.length === 0}
+        <div class="panel-body" style="color:var(--ash);font-size:13px">
+          No webhooks configured. Add a Discord, Telegram, or ntfy endpoint to receive metadata-only alerts and pings.
+        </div>
+      {:else}
+        <div class="wh-list">
+          {#each store.webhooks as w (w.id)}
+            {@const tone = webhookStatusTone(w.lastStatus)}
+            <div class="wh-row">
+              <div class="wh-main">
+                <div class="wh-title-row">
+                  <span class="wh-name">{w.name}</span>
+                  <span class="badge">{webhookProvider(w.url)}</span>
+                  <span
+                    class="badge"
+                    class:live={tone === "live"}
+                    class:danger={tone === "danger"}
+                  >
+                    {w.lastStatus}
+                  </span>
+                </div>
+                <div class="mono wh-url" title={w.url}>{w.url}</div>
+                <div class="wh-events">
+                  {#each w.events as ev}
+                    <span class="ev-chip mono">{ev}</span>
+                  {/each}
+                </div>
+              </div>
+              <div class="wh-actions">
+                <button class="btn xs" onclick={() => store.testWebhook(w.id)}>Test</button>
+                <button class="btn xs danger" onclick={() => store.deleteWebhook(w.id)}>Delete</button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
     </section>
 
     <section class="panel">
@@ -174,27 +193,29 @@
         <h2>Passkeys</h2>
         <button class="btn sm" onclick={() => store.addPasskey("Additional passkey")}>Add passkey</button>
       </div>
-      <table class="tbl">
-        <thead>
-          <tr><th>Key</th><th>Created</th><th>Last used</th><th></th></tr>
-        </thead>
-        <tbody>
-          {#each store.passkeys as pk (pk.id)}
-            <tr>
-              <td>{pk.name}</td>
-              <td class="mono">{pk.created}</td>
-              <td class="mono">{pk.lastUsed}</td>
-              <td style="text-align:right">
-                {#if store.passkeys.length <= 1}
-                  <button class="btn xs quiet" disabled>Last key</button>
-                {:else}
-                  <button class="btn xs danger" onclick={() => store.deletePasskey(pk.id)}>Remove</button>
-                {/if}
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead>
+            <tr><th>Key</th><th>Created</th><th>Last used</th><th></th></tr>
+          </thead>
+          <tbody>
+            {#each store.passkeys as pk (pk.id)}
+              <tr>
+                <td>{pk.name}</td>
+                <td class="mono" style="white-space:nowrap">{pk.created}</td>
+                <td class="mono" style="white-space:nowrap">{pk.lastUsed}</td>
+                <td style="text-align:right;white-space:nowrap">
+                  {#if store.passkeys.length <= 1}
+                    <button class="btn xs quiet" disabled>Last key</button>
+                  {:else}
+                    <button class="btn xs danger" onclick={() => store.deletePasskey(pk.id)}>Remove</button>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     </section>
   </div>
 </div>
@@ -223,7 +244,7 @@
           <form class="stack" onsubmit={generateToken}>
             <div>
               <div class="rail-label" style="margin-bottom:6px">Device label</div>
-              <input class="field" required bind:value={newDeviceName} placeholder="T3 Code workstation or parley watch" />
+              <input class="field" required bind:value={newDeviceName} placeholder="Workstation or parley watch" />
             </div>
             <div style="display:flex;justify-content:flex-end">
               <button type="submit" class="btn seal">Generate token</button>
@@ -238,7 +259,7 @@
             </div>
           </div>
           <div>
-            <div class="rail-label" style="margin-bottom:6px">Hosted MCP config (T3 Code, BB, Claude Code, Codex)</div>
+            <div class="rail-label" style="margin-bottom:6px">Hosted MCP config</div>
             <div class="cmd-box" style="align-items:flex-start">
               <pre style="margin:0;flex:1;color:var(--paper)">{mcpSnippet}</pre>
               <button class="btn xs quiet" onclick={() => store.copy(mcpSnippet)}>Copy</button>
@@ -263,10 +284,76 @@
     min-height: 0;
     overflow-y: auto;
   }
+  .tbl-wrap {
+    overflow-x: auto;
+  }
   .wh-grid {
     display: grid;
     grid-template-columns: 1fr 2fr;
     gap: 12px;
+  }
+  .wh-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .wh-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--crease);
+  }
+  .wh-row:last-child {
+    border-bottom: 0;
+  }
+  .wh-main {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .wh-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .wh-name {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--paper);
+  }
+  .wh-url {
+    font-size: 12px;
+    color: var(--ash);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wh-events {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .ev-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 5px;
+    background: var(--well);
+    border: 1px solid var(--crease);
+    font-size: 11px;
+    color: var(--silver);
+  }
+  .wh-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   .modal-bg {
     position: fixed;
@@ -289,6 +376,14 @@
   @media (max-width: 720px) {
     .wh-grid {
       grid-template-columns: 1fr;
+    }
+    .wh-row {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+    .wh-actions {
+      width: 100%;
+      justify-content: flex-end;
     }
   }
 </style>
