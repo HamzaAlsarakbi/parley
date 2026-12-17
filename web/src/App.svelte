@@ -1,0 +1,88 @@
+<script lang="ts">
+  import { fly } from "svelte/transition";
+  import { store } from "./lib/mockStore.svelte";
+  import TopBar from "./components/TopBar.svelte";
+  import KanbanBoard from "./components/KanbanBoard.svelte";
+  import ParleyDrawer from "./components/ParleyDrawer.svelte";
+  import ThreadsView from "./components/ThreadsView.svelte";
+  import SharingView from "./components/SharingView.svelte";
+  import SettingsView from "./components/SettingsView.svelte";
+  import OperatorView from "./components/OperatorView.svelte";
+  import AuthViews from "./components/AuthViews.svelte";
+  import CommandPalette from "./components/CommandPalette.svelte";
+  import MockSwitcher from "./components/MockSwitcher.svelte";
+
+  function onKeydown(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      store.cmdkOpen = !store.cmdkOpen;
+    } else if (e.key === "Escape") {
+      if (store.cmdkOpen) store.cmdkOpen = false;
+      else if (store.tokenModalOpen) store.tokenModalOpen = false;
+      else if (store.activeParleyId) store.closeDrawer();
+    }
+  }
+</script>
+
+<svelte:window onkeydown={onKeydown} />
+
+{#if !store.isAuthScreen}
+  <TopBar />
+{/if}
+
+<main class="main-slot">
+  {#if store.screen === "received" || store.screen === "sent"}
+    <KanbanBoard />
+  {:else if store.screen === "threads"}
+    <ThreadsView />
+  {:else if store.screen === "sharing"}
+    <SharingView />
+  {:else if store.screen === "settings"}
+    <SettingsView />
+  {:else if store.screen === "operator"}
+    <OperatorView />
+  {:else}
+    <AuthViews />
+  {/if}
+</main>
+
+<ParleyDrawer />
+<CommandPalette />
+<MockSwitcher />
+
+{#if store.toastVisible}
+  <div class="toast" transition:fly={{ y: 12, duration: 180 }}>
+    {store.toastText}
+  </div>
+{/if}
+
+<style>
+  .main-slot {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 22px;
+    z-index: 80;
+    transform: translateX(-50%);
+    padding: 9px 14px;
+    border-radius: 8px;
+    background: var(--slate-3);
+    border: 1px solid var(--seal-line);
+    color: var(--paper);
+    font-size: 13px;
+    font-weight: 500;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    pointer-events: none;
+  }
+  @media (max-width: 680px) {
+    .toast {
+      bottom: 70px;
+    }
+  }
+</style>

@@ -1,0 +1,244 @@
+<script lang="ts">
+  import { fly } from "svelte/transition";
+  import { store, type PeerAutonomy } from "../lib/mockStore.svelte";
+
+  const peer = $derived(store.peers.find((p) => p.username === store.selectedPeer) ?? store.peers[0]);
+  const grant = $derived(store.grants[peer.username] ?? { projects: [], threads: [] });
+
+  const autoModes: { value: PeerAutonomy; label: string }[] = [
+    { value: "inherit", label: "Inherit thread default" },
+    { value: "approve", label: "Always approve" },
+    { value: "auto", label: "Auto-reply" }
+  ];
+</script>
+
+<div class="scroll-page" in:fly={{ y: 6, duration: 180 }}>
+  <div class="wrap stack">
+    <div class="page-head">
+      <div>
+        <div class="eyebrow">User-to-user access and autonomy</div>
+        <h1>Sharing</h1>
+      </div>
+    </div>
+
+    <div class="split">
+      <div class="panel">
+        <div class="panel-head"><h2>Peers</h2></div>
+        <div class="peer-list">
+          {#each store.peers as p (p.username)}
+            {@const count = (store.grants[p.username]?.projects.length ?? 0) + (store.grants[p.username]?.threads.length ?? 0)}
+            <button class="peer-item" class:on={p.username === peer.username} onclick={() => (store.selectedPeer = p.username)}>
+              <span class="left">
+                <span class="av" style={`background:${p.color}`}>{p.initial}</span>
+                <span>@{p.username}</span>
+              </span>
+              {#if p.allThreads}
+                <span class="badge seal">All</span>
+              {:else}
+                <span class="mono" style="font-size:11px;color:var(--ash)">{count}</span>
+              {/if}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div class="stack">
+        <div class="panel">
+          <div class="panel-head">
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="av" style={`background:${peer.color}`}>{peer.initial}</span>
+              <h2>@{peer.username}</h2>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <span style="font-size:13px;color:var(--silver)">Share all my threads</span>
+              <button
+                class="sw"
+                class:on={peer.allThreads}
+                aria-label="Share all my threads"
+                onclick={() => {
+                  peer.allThreads = !peer.allThreads;
+                  store.toast(
+                    peer.allThreads
+                      ? `Shared all threads with @${peer.username}`
+                      : `Cleared all-threads grant for @${peer.username}`
+                  );
+                }}
+              ></button>
+            </div>
+          </div>
+
+          <div>
+            {#each store.projects as proj (proj.slug)}
+              {@const projShared = grant.projects.includes(proj.slug)}
+              <div class="grant-row" class:inherited={peer.allThreads}>
+                <div>
+                  <div class="mono" style="font-weight:600">{proj.slug}</div>
+                  <div style="font-size:12.5px;color:var(--ash)">Whole project (includes future threads)</div>
+                </div>
+                <button
+                  class="sw"
+                  class:on={peer.allThreads || projShared}
+                  disabled={peer.allThreads}
+                  aria-label={`Share project ${proj.slug}`}
+                  onclick={() => store.toggleProjectGrant(peer.username, proj.slug)}
+                ></button>
+              </div>
+
+              {#each proj.threads as th (th.slug)}
+                {@const key = `${proj.slug}/${th.slug}`}
+                {@const inherited = peer.allThreads || projShared}
+                {@const thShared = grant.threads.includes(key)}
+                <div class="grant-row sub" class:inherited>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span class={`dot ${th.paused ? "paused" : th.availability}`}></span>
+                    <span class="mono">{th.slug}</span>
+                    <span style="font-size:12.5px;color:var(--ash)">{th.title}</span>
+                  </div>
+                  <button
+                    class="sw"
+                    class:on={inherited || thShared}
+                    disabled={inherited}
+                    aria-label={`Share thread ${key}`}
+                    onclick={() => store.toggleThreadGrant(peer.username, key)}
+                  ></button>
+                </div>
+              {/each}
+            {/each}
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>Reply autonomy override for @{peer.username}</h2></div>
+          <div class="panel-body auto-row">
+            <div class="seg">
+              {#each autoModes as m}
+                <button
+                  class:on={peer.autonomy === m.value}
+                  onclick={() => {
+                    peer.autonomy = m.value;
+                    store.toast(`Autonomy for @${peer.username}: ${m.value}`);
+                  }}
+                >
+                  {m.label}
+                </button>
+              {/each}
+            </div>
+            <div class="cap-ctl">
+              <span style="font-size:12.5px;color:var(--ash)">Turn cap</span>
+              <input
+                class="field mono num"
+                type="number"
+                min="1"
+                max="20"
+                bind:value={peer.maxTurns}
+                style="width:68px;height:30px"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .scroll-page {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .split {
+    display: grid;
+    grid-template-columns: 240px 1fr;
+    gap: 18px;
+    align-items: start;
+  }
+  .peer-list {
+    display: flex;
+    flex-direction: column;
+    padding: 6px;
+    gap: 2px;
+  }
+  .peer-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    color: var(--silver);
+    font-weight: 500;
+    text-align: left;
+    transition: background 0.14s var(--ease), color 0.14s var(--ease);
+  }
+  .peer-item:hover {
+    background: var(--slate-2);
+    color: var(--paper);
+  }
+  .peer-item.on {
+    background: var(--slate-2);
+    color: var(--paper);
+    box-shadow: inset 2px 0 0 var(--seal);
+  }
+  .peer-item .left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .grant-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--crease);
+    transition: opacity 0.18s var(--ease);
+  }
+  .grant-row:last-child {
+    border-bottom: 0;
+  }
+  .grant-row.sub {
+    padding-left: 38px;
+    background: rgba(0, 0, 0, 0.14);
+  }
+  .grant-row.inherited {
+    opacity: 0.56;
+  }
+  .auto-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .seg {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--well);
+    border: 1px solid var(--crease);
+  }
+  .seg button {
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--silver);
+    transition: background 0.16s var(--ease), color 0.16s var(--ease);
+  }
+  .seg button.on {
+    background: var(--slate-2);
+    color: var(--paper);
+  }
+  .cap-ctl {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+  }
+  @media (max-width: 860px) {
+    .split {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
