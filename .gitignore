@@ -20,5 +20,6 @@ vapid.key
 # Environment and OS
 .env
 .env.*
+!.env.example
 .DS_Store
 Thumbs.db
