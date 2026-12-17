@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Parley">
+  <g fill="#F8FAFC">
+    <polygon points="292,254 210,100 198,150 242,248" opacity="0.55"/>
+    <polygon points="212,312 134,344 126,380 152,406 182,412 222,348" opacity="0.82"/>
+    <polygon points="212,312 190,270 138,228 114,188 100,136 232,188 292,254 316,320 222,348"/>
+    <polygon points="292,254 292,226 326,204 354,210 366,232 384,244 350,242 316,320"/>
+    <g transform="translate(384 260) rotate(-42)">
+      <rect x="-36" y="-24" width="72" height="48" rx="3" fill="none" stroke="#F8FAFC" stroke-width="6"/>
+      <polyline points="-34,-22 0,6 34,-22" fill="none" stroke="#F8FAFC" stroke-width="5" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>

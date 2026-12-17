@@ -1,0 +1,22 @@
+# Rust
+/target
+Cargo.lock
+
+# Web
+/web/node_modules
+/web/dist
+/web/.svelte-kit
+
+# Local runtime data
+/.data
+*.db
+*.db-shm
+*.db-wal
+secret.key
+vapid.key
+
+# Environment and OS
+.env
+.env.*
+.DS_Store
+Thumbs.db
