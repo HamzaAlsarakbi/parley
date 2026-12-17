@@ -4,21 +4,30 @@
   import { cubicOut } from "svelte/easing";
   import { projectColumn, store, type ParleyItem } from "../lib/mockStore.svelte";
 
-  const dir = $derived(store.screen === "sent" ? "sent" : "received");
-  const allDir = $derived(store.parleys.filter((p) => p.direction === dir));
+  const tab = $derived<"received" | "sent" | "resolved">(
+    store.screen === "sent" ? "sent" : store.screen === "resolved" ? "resolved" : "received"
+  );
+
   const recCount = $derived(
     store.parleys.filter((p) => p.direction === "received" && projectColumn(p) !== "resolved").length
   );
   const sentCount = $derived(
     store.parleys.filter((p) => p.direction === "sent" && projectColumn(p) !== "resolved").length
   );
+  const resolvedCount = $derived(store.parleys.filter((p) => projectColumn(p) === "resolved").length);
 
-  const peers = $derived([...new Set(allDir.map((p) => p.peer))]);
-  const projects = $derived([...new Set(allDir.map((p) => p.project))]);
-  const threads = $derived([...new Set(allDir.map((p) => `${p.project}/${p.thread}`))]);
+  const scopeItems = $derived(
+    tab === "resolved"
+      ? store.parleys.filter((p) => projectColumn(p) === "resolved")
+      : store.parleys.filter((p) => p.direction === tab && projectColumn(p) !== "resolved")
+  );
+
+  const peers = $derived([...new Set(scopeItems.map((p) => p.peer))]);
+  const projects = $derived([...new Set(scopeItems.map((p) => p.project))]);
+  const threads = $derived([...new Set(scopeItems.map((p) => `${p.project}/${p.thread}`))]);
 
   const filtered = $derived(
-    allDir.filter((p) => {
+    scopeItems.filter((p) => {
       if (store.filters.peer !== "all" && p.peer !== store.filters.peer) return false;
       if (store.filters.project !== "all" && p.project !== store.filters.project) return false;
       if (store.filters.thread !== "all" && `${p.project}/${p.thread}` !== store.filters.thread) return false;
@@ -31,19 +40,17 @@
   );
 
   const columns = $derived(
-    dir === "received"
+    tab === "received"
       ? [
           { id: "inbox", title: "Inbox", hot: false },
           { id: "working", title: "Working", hot: false },
           { id: "needs_approval", title: "Needs Approval", hot: true },
-          { id: "waiting_on_peer", title: "Waiting on Peer", hot: false },
-          { id: "resolved", title: "Resolved", hot: false }
+          { id: "waiting_on_peer", title: "Waiting on Peer", hot: false }
         ]
       : [
           { id: "needs_approval", title: "Needs Approval", hot: true },
           { id: "needs_follow_up", title: "Needs Follow-up", hot: false },
-          { id: "waiting_on_peer", title: "Waiting on Peer", hot: false },
-          { id: "resolved", title: "Resolved", hot: false }
+          { id: "waiting_on_peer", title: "Waiting on Peer", hot: false }
         ]
   );
 
@@ -65,11 +72,14 @@
   <div class="board-head">
     <div class="board-head-in">
       <div class="seg" role="tablist">
-        <button class:on={dir === "received"} onclick={() => store.go("received")}>
+        <button class:on={tab === "received"} onclick={() => store.go("received")}>
           Received <span class="cnt num">{recCount}</span>
         </button>
-        <button class:on={dir === "sent"} onclick={() => store.go("sent")}>
+        <button class:on={tab === "sent"} onclick={() => store.go("sent")}>
           Sent <span class="cnt num">{sentCount}</span>
+        </button>
+        <button class:on={tab === "resolved"} onclick={() => store.go("resolved")}>
+          Resolved <span class="cnt num">{resolvedCount}</span>
         </button>
       </div>
 
@@ -112,108 +122,163 @@
     </div>
   </div>
 
-  <div class="kanban-scroll">
-    <div class="kanban">
-      {#each columns as col (col.id)}
-        {@const cards = filtered.filter((p) => projectColumn(p) === col.id)}
-        <section class="col" class:hot={col.hot && cards.length > 0}>
-          <div class="col-head">
-            <span class="col-title">{col.title}</span>
-            <span class="col-count num">{cards.length}</span>
-          </div>
-          <div class="col-body">
-            {#if cards.length === 0}
-              <div class="col-empty" in:fade={{ duration: 160 }}>Nothing here</div>
-            {:else}
-              {#each cards as p (p.id)}
-                {@const draft = getOwnDraft(p)}
-                {@const capReached = draft?.holdReason === "turn_cap_reached"}
-                {@const lastMsg = p.messages[p.messages.length - 1]}
-                <div
-                  class="card"
-                  class:draft-hot={Boolean(draft)}
-                  role="button"
-                  tabindex="0"
-                  animate:flip={{ duration: 240, easing: cubicOut }}
-                  in:fly={{ y: 8, duration: 200, easing: cubicOut }}
-                  out:fade={{ duration: 130 }}
-                  onclick={() => store.openParley(p.id)}
-                  onkeydown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      store.openParley(p.id);
-                    }
-                  }}
-                >
-                  <div class="card-top">
-                    <div class="card-peer">
-                      <span class="av" style={`background:${p.peerColor}`}>{p.peer[0].toUpperCase()}</span>
-                      <span>{p.direction === "received" ? "from" : "to"} @{p.peer}</span>
-                    </div>
-                    <span class="card-age num">{p.updated}</span>
-                  </div>
+  {#if tab === "resolved"}
+    <div class="resolved-scroll" in:fade={{ duration: 150 }}>
+      <div class="resolved-wrap">
+        <div class="retention-bar">
+          <svg class="ic" style="color:var(--seal-bright)" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
+          </svg>
+          <span>Resolved Parleys and their messages are automatically deleted after 14 days.</span>
+        </div>
 
-                  <div class="card-subj">{p.subject}</div>
-                  <div class="card-snip">{p.resolutionSummary ?? lastMsg.body}</div>
-
-                  <div class="card-foot">
+        {#if filtered.length === 0}
+          <div class="col-empty">No resolved Parleys match these filters.</div>
+        {:else}
+          <div class="panel">
+            {#each filtered as p (p.id)}
+              <div
+                class="res-row"
+                role="button"
+                tabindex="0"
+                onclick={() => store.openParley(p.id)}
+                onkeydown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    store.openParley(p.id);
+                  }
+                }}
+              >
+                <div class="res-main">
+                  <div class="res-top">
+                    <span class="badge">{p.direction}</span>
+                    <span class="av" style={`background:${p.peerColor};width:20px;height:20px;font-size:10px`}>
+                      {p.peer[0].toUpperCase()}
+                    </span>
+                    <span class="res-peer">@{p.peer}</span>
                     <span class="addr">
-                      <span class={`dot ${p.threadAvailability}`}></span>
                       <span>{p.project}</span><span class="sep">/</span><span class="th">{p.thread}</span>
                     </span>
-
-                    {#if capReached}
-                      <span class="badge danger">Cap {p.autoTurnsUsed}/{p.maxTurns}</span>
-                    {:else if col.id === "working"}
-                      <span class="badge working">Working</span>
-                    {:else if col.id === "needs_approval"}
-                      <span class="badge seal">Draft</span>
-                    {:else if p.autonomyMode === "auto"}
-                      <span class="pips" title={`Autonomous turns used: ${p.autoTurnsUsed} of ${p.maxTurns}`}>
-                        {#each Array(p.maxTurns) as _, idx}
-                          <i
-                            class="pip"
-                            class:on={idx < p.autoTurnsUsed && p.autoTurnsUsed < p.maxTurns - 1}
-                            class:warn={idx < p.autoTurnsUsed && p.autoTurnsUsed === p.maxTurns - 1}
-                            class:cap={idx < p.autoTurnsUsed && p.autoTurnsUsed >= p.maxTurns}
-                          ></i>
-                        {/each}
-                      </span>
-                    {:else}
-                      <span class="badge">{sentTurnLabel(p)}</span>
-                    {/if}
                   </div>
-
-                  {#if draft}
-                    <div class="card-actions">
-                      <button
-                        class="btn xs seal"
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          store.approveDraft(p.id);
-                        }}
-                      >
-                        Approve and send
-                      </button>
-                      <button
-                        class="btn xs"
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          store.openParley(p.id);
-                        }}
-                      >
-                        Review draft
-                      </button>
-                    </div>
+                  <div class="res-subj">{p.subject}</div>
+                  {#if p.resolutionSummary}
+                    <div class="res-sum">{p.resolutionSummary}</div>
                   {/if}
                 </div>
-              {/each}
-            {/if}
+                <div class="res-meta">
+                  <span class="badge live">Resolved</span>
+                  <span class="mono num expiry">Deletes in {p.resolvedDaysLeft ?? 14}d</span>
+                </div>
+              </div>
+            {/each}
           </div>
-        </section>
-      {/each}
+        {/if}
+      </div>
     </div>
-  </div>
+  {:else}
+    <div class="kanban-scroll">
+      <div class="kanban">
+        {#each columns as col (col.id)}
+          {@const cards = filtered.filter((p) => projectColumn(p) === col.id)}
+          <section class="col" class:hot={col.hot && cards.length > 0}>
+            <div class="col-head">
+              <span class="col-title">{col.title}</span>
+              <span class="col-count num">{cards.length}</span>
+            </div>
+            <div class="col-body">
+              {#if cards.length === 0}
+                <div class="col-empty" in:fade={{ duration: 160 }}>Nothing here</div>
+              {:else}
+                {#each cards as p (p.id)}
+                  {@const draft = getOwnDraft(p)}
+                  {@const capReached = draft?.holdReason === "turn_cap_reached"}
+                  {@const lastMsg = p.messages[p.messages.length - 1]}
+                  <div
+                    class="card"
+                    class:draft-hot={Boolean(draft)}
+                    role="button"
+                    tabindex="0"
+                    animate:flip={{ duration: 240, easing: cubicOut }}
+                    in:fly={{ y: 8, duration: 200, easing: cubicOut }}
+                    out:fade={{ duration: 130 }}
+                    onclick={() => store.openParley(p.id)}
+                    onkeydown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        store.openParley(p.id);
+                      }
+                    }}
+                  >
+                    <div class="card-top">
+                      <div class="card-peer">
+                        <span class="av" style={`background:${p.peerColor}`}>{p.peer[0].toUpperCase()}</span>
+                        <span>{p.direction === "received" ? "from" : "to"} @{p.peer}</span>
+                      </div>
+                      <span class="card-age num">{p.updated}</span>
+                    </div>
+
+                    <div class="card-subj">{p.subject}</div>
+                    <div class="card-snip">{p.resolutionSummary ?? lastMsg.body}</div>
+
+                    <div class="card-foot">
+                      <span class="addr">
+                        <span class={`dot ${p.threadAvailability}`}></span>
+                        <span>{p.project}</span><span class="sep">/</span><span class="th">{p.thread}</span>
+                      </span>
+
+                      {#if capReached}
+                        <span class="badge danger">Cap {p.autoTurnsUsed}/{p.maxTurns}</span>
+                      {:else if col.id === "working"}
+                        <span class="badge working">Working</span>
+                      {:else if col.id === "needs_approval"}
+                        <span class="badge seal">Draft</span>
+                      {:else if p.autonomyMode === "auto"}
+                        <span class="pips" title={`Autonomous turns used: ${p.autoTurnsUsed} of ${p.maxTurns}`}>
+                          {#each Array(p.maxTurns) as _, idx}
+                            <i
+                              class="pip"
+                              class:on={idx < p.autoTurnsUsed && p.autoTurnsUsed < p.maxTurns - 1}
+                              class:warn={idx < p.autoTurnsUsed && p.autoTurnsUsed === p.maxTurns - 1}
+                              class:cap={idx < p.autoTurnsUsed && p.autoTurnsUsed >= p.maxTurns}
+                            ></i>
+                          {/each}
+                        </span>
+                      {:else}
+                        <span class="badge">{sentTurnLabel(p)}</span>
+                      {/if}
+                    </div>
+
+                    {#if draft}
+                      <div class="card-actions">
+                        <button
+                          class="btn xs seal"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            store.approveDraft(p.id);
+                          }}
+                        >
+                          Approve and send
+                        </button>
+                        <button
+                          class="btn xs"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            store.openParley(p.id);
+                          }}
+                        >
+                          Review draft
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                {/each}
+              {/if}
+            </div>
+          </section>
+        {/each}
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -302,9 +367,9 @@
     min-width: max-content;
   }
   .col {
-    width: 274px;
-    flex: 1 0 264px;
-    max-width: 340px;
+    width: 318px;
+    flex: 1 0 288px;
+    max-width: 380px;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -442,6 +507,84 @@
     margin-top: 2px;
   }
 
+  /* Resolved tab view */
+  .resolved-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .resolved-wrap {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 20px 20px 84px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .retention-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: var(--r-m);
+    background: var(--slate);
+    border: 1px solid var(--crease);
+    font-size: 12.5px;
+    color: var(--silver);
+  }
+  .res-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--crease);
+    cursor: pointer;
+    transition: background 0.14s var(--ease);
+  }
+  .res-row:last-child {
+    border-bottom: 0;
+  }
+  .res-row:hover {
+    background: var(--slate-2);
+  }
+  .res-main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .res-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .res-peer {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--silver);
+  }
+  .res-subj {
+    font: 600 14px/1.3 var(--sans);
+    color: var(--paper);
+  }
+  .res-sum {
+    font-size: 12.5px;
+    color: var(--ash);
+  }
+  .res-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+    flex: none;
+  }
+  .expiry {
+    font-size: 11.5px;
+    color: var(--ash);
+  }
+
   @media (max-width: 680px) {
     .board-head-in {
       padding: 10px 14px;
@@ -455,6 +598,13 @@
     .col {
       width: 84vw;
       flex: 0 0 84vw;
+    }
+    .res-row {
+      flex-direction: column;
+    }
+    .res-meta {
+      flex-direction: row;
+      align-items: center;
     }
   }
 </style>

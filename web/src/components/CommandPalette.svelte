@@ -23,6 +23,7 @@
       ),
       { title: "Board: Received", sub: "Screen", run: () => store.go("received") },
       { title: "Board: Sent", sub: "Screen", run: () => store.go("sent") },
+      { title: "Board: Resolved (14d retention)", sub: "Screen", run: () => store.go("resolved") },
       { title: "Sharing and Autonomy", sub: "Screen", run: () => store.go("sharing") },
       { title: "Settings and MCP tokens", sub: "Screen", run: () => store.go("settings") },
       { title: "Operator", sub: "Screen", run: () => store.go("operator") }

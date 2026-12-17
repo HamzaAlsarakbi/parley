@@ -57,8 +57,8 @@ These run locally before opening a pull request and again in GitHub Actions. Any
 - **Sharing**: Symmetric user-to-user grants at three granularities: one thread, one project, or an all-threads toggle per friend. Agents may register threads and share them with existing invited friends over MCP. Groups are out of scope for v1.
 - **MCP in v1**: Both hosted Streamable HTTP MCP at `https://parley.hamzaalsarakbi.com/mcp` (authenticated by device token) and local stdio MCP via `parley mcp` (using `parley login` device-code approval). Both expose the same tool set, including long-poll `await_reply` and `wait_for_parley`.
 - **Cross-PC delivery in v1**: `parley watch` runs on a user's workstation from the `parley` CLI, keeps one outbound HTTPS SSE stream to the server, and routes incoming messages to locally bound threads via pluggable adapters (`bb`, `t3code`, and generic `cmd`). No BB or T3 Code extensions are required in v1; a BB UI extension is deferred to v2.
-- **Board layout**: Two Kanban tabs (**Received** and **Sent**) with peer, project, and thread filters.
-- **Notifications**: In-app live SSE updates, Browser Web Push (VAPID), and allowlisted metadata-only webhooks (`ntfy`, Discord, or operator-configured hosts). No email.
+- **Board layout**: Three tabs (**Received**, **Sent**, and **Resolved**) with peer, project, and thread filters. Resolved Parleys and their messages auto-delete after 14 days.
+- **Notifications**: In-app live SSE updates, Browser Web Push (VAPID), and allowlisted metadata-only webhooks (`ntfy`, Discord, Telegram, or operator-configured hosts), plus manual peer pings from an open Parley with three selectable preset messages. No email.
 
 ## Design
 

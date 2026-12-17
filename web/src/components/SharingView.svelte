@@ -1,14 +1,30 @@
 <script lang="ts">
   import { fly } from "svelte/transition";
   import { store, type PeerAutonomy } from "../lib/mockStore.svelte";
+  import InfoTip from "./InfoTip.svelte";
 
   const peer = $derived(store.peers.find((p) => p.username === store.selectedPeer) ?? store.peers[0]);
   const grant = $derived(store.grants[peer.username] ?? { projects: [], threads: [] });
 
-  const autoModes: { value: PeerAutonomy; label: string }[] = [
-    { value: "inherit", label: "Inherit thread default" },
-    { value: "approve", label: "Always approve" },
-    { value: "auto", label: "Auto-reply" }
+  const autoModes: { value: PeerAutonomy; label: string; tip: string; align: "left" | "center" | "right" }[] = [
+    {
+      value: "inherit",
+      label: "Inherit thread default",
+      tip: "Follows the autonomy mode and turn cap configured on each thread.",
+      align: "left"
+    },
+    {
+      value: "approve",
+      label: "Always approve",
+      tip: "Every agent reply to this peer pauses in Needs Approval until you review and send it.",
+      align: "center"
+    },
+    {
+      value: "auto",
+      label: "Auto-reply",
+      tip: "Agents reply to this peer automatically until consecutive autonomous turns hit the turn cap.",
+      align: "center"
+    }
   ];
 </script>
 
@@ -107,24 +123,36 @@
           </div>
         </div>
 
-        <div class="panel">
+        <div class="panel auto-panel">
           <div class="panel-head"><h2>Reply autonomy override for @{peer.username}</h2></div>
           <div class="panel-body auto-row">
             <div class="seg">
               {#each autoModes as m}
-                <button
-                  class:on={peer.autonomy === m.value}
-                  onclick={() => {
-                    peer.autonomy = m.value;
-                    store.toast(`Autonomy for @${peer.username}: ${m.value}`);
-                  }}
-                >
-                  {m.label}
-                </button>
+                <div class="seg-opt" class:on={peer.autonomy === m.value}>
+                  <button
+                    type="button"
+                    class="seg-label"
+                    onclick={() => {
+                      peer.autonomy = m.value;
+                      store.toast(`Autonomy for @${peer.username}: ${m.value}`);
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                  <InfoTip text={m.tip} label={`Explain ${m.label}`} align={m.align} />
+                </div>
               {/each}
             </div>
+
             <div class="cap-ctl">
-              <span style="font-size:12.5px;color:var(--ash)">Turn cap</span>
+              <span class="cap-label">
+                <span>Turn cap</span>
+                <InfoTip
+                  align="right"
+                  label="Explain turn cap"
+                  text="Max consecutive autonomous replies before pausing the next reply in Needs Approval. Approving a draft or sending a manual reply resets the counter to zero."
+                />
+              </span>
               <input
                 class="field mono num"
                 type="number"
@@ -204,6 +232,9 @@
   .grant-row.inherited {
     opacity: 0.56;
   }
+  .auto-panel {
+    overflow: visible;
+  }
   .auto-row {
     display: flex;
     align-items: center;
@@ -216,25 +247,41 @@
     border-radius: 8px;
     background: var(--well);
     border: 1px solid var(--crease);
+    gap: 2px;
+    flex-wrap: wrap;
   }
-  .seg button {
+  .seg-opt {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     height: 28px;
-    padding: 0 12px;
+    padding: 0 6px 0 11px;
     border-radius: 6px;
-    font-size: 13px;
-    font-weight: 500;
     color: var(--silver);
     transition: background 0.16s var(--ease), color 0.16s var(--ease);
   }
-  .seg button.on {
+  .seg-opt.on {
     background: var(--slate-2);
     color: var(--paper);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+  .seg-label {
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
   }
   .cap-ctl {
     display: flex;
     align-items: center;
     gap: 8px;
     margin-left: auto;
+  }
+  .cap-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    color: var(--ash);
   }
   @media (max-width: 860px) {
     .split {

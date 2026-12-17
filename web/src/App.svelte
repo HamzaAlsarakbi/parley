@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { fly } from "svelte/transition";
+  import { fly, scale } from "svelte/transition";
+  import { cubicOut } from "svelte/easing";
   import { store } from "./lib/mockStore.svelte";
   import TopBar from "./components/TopBar.svelte";
   import KanbanBoard from "./components/KanbanBoard.svelte";
@@ -27,12 +28,16 @@
 <svelte:window onkeydown={onKeydown} />
 
 {#if !store.isAuthScreen}
-  <TopBar />
+  <div class="chrome-enter" in:fly={{ y: -18, duration: 280, easing: cubicOut }}>
+    <TopBar />
+  </div>
 {/if}
 
-<main class="main-slot">
-  {#if store.screen === "received" || store.screen === "sent"}
-    <KanbanBoard />
+<main class="main-slot" class:morph-in={store.authMorphActive && !store.isAuthScreen}>
+  {#if store.screen === "received" || store.screen === "sent" || store.screen === "resolved"}
+    <div class="board-enter" in:scale={{ start: 0.965, duration: 300, easing: cubicOut }}>
+      <KanbanBoard />
+    </div>
   {:else if store.screen === "threads"}
     <ThreadsView />
   {:else if store.screen === "sharing"}
@@ -57,12 +62,35 @@
 {/if}
 
 <style>
+  .chrome-enter {
+    flex: none;
+  }
   .main-slot {
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+  .board-enter {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .main-slot.morph-in {
+    animation: dash-materialize 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  @keyframes dash-materialize {
+    from {
+      opacity: 0;
+      transform: scale(0.95);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
   }
   .toast {
     position: fixed;

@@ -21,6 +21,7 @@
       <div class="grp">App</div>
       <button class:on={store.screen === "received" && !store.activeParleyId} onclick={() => jump("received")}>Board: Received</button>
       <button class:on={store.screen === "sent" && !store.activeParleyId} onclick={() => jump("sent")}>Board: Sent</button>
+      <button class:on={store.screen === "resolved" && !store.activeParleyId} onclick={() => jump("resolved")}>Board: Resolved (14d)</button>
       <button onclick={() => jumpParley("par_101")}>Drawer: Needs Approval</button>
       <button onclick={() => jumpParley("par_102")}>Drawer: Turn Cap 6/6</button>
       <button class:on={store.screen === "threads"} onclick={() => jump("threads")}>Threads and Bindings</button>

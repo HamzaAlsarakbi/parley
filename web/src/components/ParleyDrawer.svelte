@@ -1,7 +1,8 @@
 <script lang="ts">
   import { fade, fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
-  import { projectColumn, store } from "../lib/mockStore.svelte";
+  import { NUDGE_PRESETS, projectColumn, store } from "../lib/mockStore.svelte";
+  import InfoTip from "./InfoTip.svelte";
 
   const parley = $derived(store.activeParley);
   const col = $derived(parley ? projectColumn(parley) : "");
@@ -9,10 +10,14 @@
 
   let draftText = $state("");
   let replyText = $state("");
+  let pingChannel = $state<"Discord" | "Telegram">("Discord");
+  let pingPresetId = $state<string>(NUDGE_PRESETS[0].id);
+  let pingJustSent = $state(false);
 
   $effect(() => {
     draftText = draft?.body ?? "";
     replyText = "";
+    pingJustSent = false;
   });
 
   function formatInlineCode(text: string): { kind: "text" | "code"; value: string }[] {
@@ -22,6 +27,14 @@
         ? { kind: "code", value: p.slice(1, -1) }
         : { kind: "text", value: p }
     );
+  }
+
+  function sendPing() {
+    if (!parley) return;
+    const preset = NUDGE_PRESETS.find((x) => x.id === pingPresetId) ?? NUDGE_PRESETS[0];
+    store.pingPeer(parley.id, pingChannel, preset.text);
+    pingJustSent = true;
+    setTimeout(() => (pingJustSent = false), 2200);
   }
 </script>
 
@@ -142,7 +155,12 @@
 
           {#if parley.resolutionSummary}
             <article class="msg resolved-note" in:fade={{ duration: 180 }}>
-              <div class="msg-head"><span class="badge live">Resolved</span></div>
+              <div class="msg-head">
+                <span class="badge live">Resolved</span>
+                <span class="mono" style="font-size:11.5px;color:var(--silver)">
+                  Auto-deletes in {parley.resolvedDaysLeft ?? 14}d
+                </span>
+              </div>
               <div class="msg-body">{parley.resolutionSummary}</div>
             </article>
           {/if}
@@ -180,7 +198,14 @@
               ></button>
             </div>
             <div class="rail-kv">
-              <span class="ash">Turn cap</span>
+              <span class="ash" style="display:inline-flex;align-items:center;gap:4px">
+                Turn cap
+                <InfoTip
+                  align="right"
+                  label="Turn cap explanation"
+                  text="Max consecutive autonomous replies before pausing in Needs Approval. Approving a draft or replying from the board resets this to zero."
+                />
+              </span>
               <span style="display:flex;align-items:center;gap:8px">
                 <span class="pips">
                   {#each Array(parley.maxTurns) as _, idx}
@@ -196,6 +221,36 @@
               </span>
             </div>
           </div>
+
+          {#if parley.phase !== "resolved"}
+            <div class="rail-sec ping-box">
+              <div class="rail-kv">
+                <span class="rail-label">Ping @{parley.peer}</span>
+                <div class="mini-seg">
+                  <button class:on={pingChannel === "Discord"} onclick={() => (pingChannel = "Discord")}>Discord</button>
+                  <button class:on={pingChannel === "Telegram"} onclick={() => (pingChannel = "Telegram")}>Telegram</button>
+                </div>
+              </div>
+
+              <div class="preset-list">
+                {#each NUDGE_PRESETS as preset (preset.id)}
+                  <button
+                    type="button"
+                    class="preset-opt"
+                    class:on={pingPresetId === preset.id}
+                    onclick={() => (pingPresetId = preset.id)}
+                  >
+                    <span class="radio-dot"></span>
+                    <span>{preset.text}</span>
+                  </button>
+                {/each}
+              </div>
+
+              <button class="btn sm seal" style="width:100%" disabled={pingJustSent} onclick={sendPing}>
+                {pingJustSent ? `Pinged via ${pingChannel}` : `Send ${pingChannel} ping`}
+              </button>
+            </div>
+          {/if}
 
           <div class="rail-sec">
             <div class="rail-label">Parley ID</div>
@@ -249,7 +304,7 @@
     justify-content: flex-end;
   }
   .drawer {
-    width: min(940px, 100vw);
+    width: min(960px, 100vw);
     height: 100%;
     background: var(--obsidian);
     border-left: 1px solid var(--crease-2);
@@ -288,7 +343,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 1fr 272px;
+    grid-template-columns: 1fr 292px;
     overflow: hidden;
   }
   .timeline {
@@ -322,6 +377,82 @@
   .ash {
     color: var(--ash);
   }
+
+  /* Ping peer card */
+  .ping-box {
+    padding: 12px;
+    border-radius: var(--r-m);
+    background: var(--slate-2);
+    border: 1px solid var(--crease);
+    gap: 10px;
+  }
+  .mini-seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 6px;
+    background: var(--well);
+    border: 1px solid var(--crease);
+  }
+  .mini-seg button {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 4px;
+    font: 500 11px/1 var(--mono);
+    color: var(--ash);
+    transition: background 0.14s var(--ease), color 0.14s var(--ease);
+  }
+  .mini-seg button.on {
+    background: var(--slate-3);
+    color: var(--paper);
+  }
+  .preset-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .preset-opt {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--crease);
+    background: var(--well);
+    color: var(--silver);
+    font-size: 12px;
+    line-height: 1.35;
+    text-align: left;
+    transition: border-color 0.14s var(--ease), color 0.14s var(--ease), background 0.14s var(--ease);
+  }
+  .preset-opt:hover {
+    border-color: var(--crease-3);
+    color: var(--paper);
+  }
+  .preset-opt.on {
+    border-color: var(--seal-line);
+    background: var(--seal-dim);
+    color: var(--paper);
+  }
+  .radio-dot {
+    width: 12px;
+    height: 12px;
+    margin-top: 2px;
+    border-radius: 50%;
+    border: 1.5px solid var(--ash);
+    flex: none;
+    position: relative;
+  }
+  .preset-opt.on .radio-dot {
+    border-color: var(--seal-bright);
+  }
+  .preset-opt.on .radio-dot::after {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    border-radius: 50%;
+    background: var(--seal-bright);
+  }
+
   .msg {
     padding: 14px 16px;
     border-radius: var(--r-m);

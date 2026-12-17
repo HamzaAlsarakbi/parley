@@ -29,7 +29,7 @@ One container runs `parley-server`. It listens on `PARLEY_LISTEN` (default `0.0.
 | `PARLEY_DATA_DIR` | `/var/lib/parley`. The only writable path inside the container. |
 | `PARLEY_LISTEN` | `0.0.0.0:8080` |
 | `PARLEY_CLIENT_IP_HEADER` | `CF-Connecting-IP`. Used only for rate limiting. Empty uses socket address. |
-| `PARLEY_WEBHOOK_ALLOWLIST` | Comma-separated allowlisted HTTPS webhook hostnames. Defaults to `discord.com,discordapp.com,ntfy.sh`. |
+| `PARLEY_WEBHOOK_ALLOWLIST` | Comma-separated allowlisted HTTPS webhook hostnames. Defaults to `discord.com,discordapp.com,api.telegram.org,ntfy.sh`. |
 | `PARLEY_VAPID_SUBJECT` | Contact URI for Web Push VAPID claims (for example `mailto:ops@hamzaalsarakbi.com` or `https://parley.hamzaalsarakbi.com`). |
 
 Build metadata (`PARLEY_BUILD_NUMBER`, `PARLEY_BUILD_COMMIT`) is stamped into `parley-server` at compile time (`dev` and `unknown` locally) and shown on `/operator`.
@@ -107,18 +107,20 @@ To prevent draft collisions and guarantee draft privacy, Parley separates shared
 
 Kanban columns are computed deterministically from the viewer's perspective:
 
-**Received tab** (viewer owns `target_thread`; Parleys in `draft_opening` are invisible to the target):
+**Received tab** (viewer owns `target_thread`; Parleys in `draft_opening` are invisible to the target; resolved Parleys move to the **Resolved** tab):
 1. `inbox`: `phase == 'open'` and `turn_owner == 'target'` and no `target` draft.
 2. `working`: `phase == 'working'` and `turn_owner == 'target'` and no `target` draft.
 3. `needs_approval`: has a `target` draft (whether from `approve` mode, `draft_only: true`, or `turn_cap_reached`).
 4. `waiting_on_peer`: `phase != 'resolved'` and `turn_owner == 'requester'` and no `target` draft.
-5. `resolved`: `phase == 'resolved'`.
 
-**Sent tab** (viewer is `requester_user`):
+**Sent tab** (viewer is `requester_user`; resolved Parleys move to the **Resolved** tab):
 1. `needs_approval`: has a `requester` draft (including an unsubmitted `draft_opening` Parley).
 2. `needs_follow_up`: `phase != 'resolved'` and `turn_owner == 'requester'` and no `requester` draft.
 3. `waiting_on_peer`: `phase != 'resolved'` and `turn_owner == 'target'` and no `requester` draft.
-4. `resolved`: `phase == 'resolved'`.
+
+**Resolved tab** (both directions where `phase == 'resolved'`):
+- Compact searchable archive list showing direction, peer, thread address, resolution summary, and remaining retention days.
+- Background cleanup deletes resolved Parleys and all of their messages automatically 14 days after `resolved_at`.
 
 ### Draft privacy and turn-cap rules
 
@@ -145,7 +147,7 @@ Kanban columns are computed deterministically from the viewer's perspective:
 | `/install.sh`, `/install.ps1` | CLI installer scripts pulling tagged GitHub Release binaries |
 | `/healthz` | `200 ok` |
 | `/assets/...` | Hashed static Svelte assets, icons, webmanifest, service worker |
-| `/`, `/received`, `/sent`, `/parleys/{id}`, `/threads`, `/sharing`, `/settings`, `/operator`, `/login`, `/invite/{code}`, `/reset/{code}`, `/cli-auth` | Embedded Svelte SPA (`index.html`) |
+| `/`, `/received`, `/sent`, `/resolved`, `/parleys/{id}`, `/threads`, `/sharing`, `/settings`, `/operator`, `/login`, `/invite/{code}`, `/reset/{code}`, `/cli-auth` | Embedded Svelte SPA (`index.html`) |
 
 ## Web screens (mockup contract)
 
@@ -221,7 +223,8 @@ Authentication: `__Host-parley_session` cookie or `Authorization: Bearer ply_...
 | `PATCH /api/parleys/{id}/drafts/{msg_id}` | draft author owner | Edits draft text before approving. |
 | `POST /api/parleys/{id}/drafts/{msg_id}/approve` | draft author owner | Promotes draft to `sent`, resets `auto_turns_used` to `0`, flips `turn_owner`, transitions `phase` to `open`, pushes SSE and notifications to peer. |
 | `DELETE /api/parleys/{id}/drafts/{msg_id}` | draft author owner | Discards pending draft without changing `turn_owner`. |
-| `POST /api/parleys/{id}/resolve` | requester or target owner | Takes `{summary}`, sets `phase = 'resolved'` and notifies peer. |
+| `POST /api/parleys/{id}/ping` | requester or target owner | Takes `{channel: "discord"|"telegram", preset_id}` and fires a rate-limited nudge webhook to the peer's configured Discord or Telegram webhook with one of the three preset messages (including `"yalla ya gawad"`). |
+| `POST /api/parleys/{id}/resolve` | requester or target owner | Takes `{summary}`, sets `phase = 'resolved'` and `resolved_at = now`, notifies peer. Auto-purged after 14 days. |
 | `POST /api/parleys/{id}/reopen` | requester or target owner | Reopens a resolved Parley if share grant is still active and target thread is not deleted. |
 
 ### Live streams and notifications
@@ -329,7 +332,7 @@ Key tables and constraints in `parley.db`:
 - `autonomy_overrides (id, owner_id, peer_id, thread_id, mode, max_turns, updated_at)` with two partial unique indexes:
   - `(owner_id, peer_id) WHERE thread_id IS NULL`
   - `(owner_id, peer_id, thread_id) WHERE thread_id IS NOT NULL`
-- `parleys (id, requester_user_id, requester_thread_id, target_thread_id, subject, phase, turn_owner, auto_turns_used, max_turns, resolution_summary, created_at, updated_at)`
+- `parleys (id, requester_user_id, requester_thread_id, target_thread_id, subject, phase, turn_owner, auto_turns_used, max_turns, resolution_summary, resolved_at, created_at, updated_at)` (background sweep purges rows and cascading `messages` where `resolved_at < now - 14 days`)
 - `messages (id, parley_id, seq, author_user_id, side, state, hold_reason, source, body, created_at, sent_at)` with `UNIQUE(parley_id, seq)` and partial unique index `(parley_id, side) WHERE state = 'draft'`
 - `watch_events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, user_id, parley_id, msg_seq, thread_address, created_at)` (pruned after 24 hours; backs `Last-Event-ID` replay)
 - `push_subscriptions (id, user_id, endpoint UNIQUE, p256dh, auth, created_at)`

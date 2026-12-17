@@ -40,7 +40,7 @@
   <rect class="ambient-glow" width="512" height="512" rx="118" fill={`url(#glow-${uid})`} />
 
   <g class="dove-rig" transform="translate(8 4)">
-    <!-- Far wing (flaps slightly out of phase for 3D depth) -->
+    <!-- Far wing anchored tightly behind shoulder -->
     <g class="wing-far">
       <polygon points="292,254 210,100 282,186" fill="#CBD5E1" />
       <polygon points="210,100 198,150 282,186" fill="#94A3B8" />
@@ -63,7 +63,7 @@
       <polygon points="212,312 242,248 292,254" fill="#F1F5F9" />
     </g>
 
-    <!-- Near wing (primary decisive paper flick) -->
+    <!-- Near wing anchored tightly along shoulder seam 242,248 -->
     <g class="wing-near">
       <polygon points="242,248 100,136 232,188" fill="#F8FAFC" />
       <polygon points="100,136 130,190 232,188" fill="#E2E8F0" />
@@ -115,14 +115,14 @@
   .gold-letter,
   .ambient-glow {
     transform-box: view-box;
-    transition: transform 0.24s var(--ease), opacity 0.24s var(--ease);
+    transition: transform 0.2s var(--ease), opacity 0.2s var(--ease);
   }
 
   .dove-rig {
-    transform-origin: 256px 260px;
+    transform-origin: 268px 256px;
   }
   .wing-near {
-    transform-origin: 244px 250px;
+    transform-origin: 242px 248px;
   }
   .wing-far {
     transform-origin: 274px 236px;
@@ -134,35 +134,28 @@
     transform-origin: 374px 248px;
   }
 
-  /* Trigger wing-flick flight animation on hover of logo or parent .brand */
   :global(.brand:hover) .parley-logo .dove-rig,
   .parley-logo:hover .dove-rig,
   .parley-logo.flying .dove-rig {
-    animation: dove-soar 0.42s cubic-bezier(0.42, 0, 0.26, 1) infinite;
+    animation: dove-lift 0.34s ease-in-out infinite;
   }
 
   :global(.brand:hover) .parley-logo .wing-near,
   .parley-logo:hover .wing-near,
   .parley-logo.flying .wing-near {
-    animation: wing-near-flick 0.42s cubic-bezier(0.42, 0, 0.26, 1) infinite;
+    animation: wing-near-beat 0.34s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
   }
 
   :global(.brand:hover) .parley-logo .wing-far,
   .parley-logo:hover .wing-far,
   .parley-logo.flying .wing-far {
-    animation: wing-far-flick 0.42s cubic-bezier(0.42, 0, 0.26, 1) -0.07s infinite;
+    animation: wing-far-beat 0.34s cubic-bezier(0.45, 0.05, 0.55, 0.95) -0.055s infinite;
   }
 
   :global(.brand:hover) .parley-logo .dove-tail,
   .parley-logo:hover .dove-tail,
   .parley-logo.flying .dove-tail {
-    animation: tail-balance 0.42s cubic-bezier(0.42, 0, 0.26, 1) infinite;
-  }
-
-  :global(.brand:hover) .parley-logo .gold-letter,
-  .parley-logo:hover .gold-letter,
-  .parley-logo.flying .gold-letter {
-    animation: letter-bob 0.42s cubic-bezier(0.42, 0, 0.26, 1) infinite;
+    animation: tail-steady 0.34s ease-in-out infinite;
   }
 
   :global(.brand:hover) .parley-logo .ambient-glow,
@@ -171,78 +164,51 @@
     opacity: 1.5;
   }
 
-  @keyframes dove-soar {
-    0% {
-      transform: translate(8px, 4px) rotate(0deg);
-    }
-    38% {
-      transform: translate(11px, -16px) rotate(-4deg);
-    }
-    72% {
-      transform: translate(7px, 7px) rotate(2deg);
-    }
+  /* Level, buoyant forward glide: never dips nose-down or looks like falling */
+  @keyframes dove-lift {
+    0%,
     100% {
-      transform: translate(8px, 4px) rotate(0deg);
+      transform: translate(8px, 1px) rotate(-0.8deg);
+    }
+    45% {
+      transform: translate(11px, -8px) rotate(-2deg);
     }
   }
 
-  @keyframes wing-near-flick {
-    0% {
-      transform: rotate(0deg) scaleY(1);
-    }
-    30% {
-      transform: rotate(-30deg) scaleY(0.72);
-    }
-    65% {
-      transform: rotate(19deg) scaleY(1.06);
-    }
+  /* Crisp foreshortened wingbeat locked onto the shoulder seam */
+  @keyframes wing-near-beat {
+    0%,
     100% {
-      transform: rotate(0deg) scaleY(1);
+      transform: scaleY(1) rotate(0deg);
+    }
+    42% {
+      transform: scaleY(0.42) rotate(-9deg);
+    }
+    76% {
+      transform: scaleY(1.05) rotate(4deg);
     }
   }
 
-  @keyframes wing-far-flick {
-    0% {
-      transform: rotate(0deg) scaleY(1);
-    }
-    32% {
-      transform: rotate(22deg) scaleY(0.78);
-    }
-    66% {
-      transform: rotate(-18deg) scaleY(1.04);
-    }
+  @keyframes wing-far-beat {
+    0%,
     100% {
-      transform: rotate(0deg) scaleY(1);
+      transform: scaleY(1) rotate(0deg);
+    }
+    42% {
+      transform: scaleY(0.48) rotate(8deg);
+    }
+    76% {
+      transform: scaleY(1.04) rotate(-3deg);
     }
   }
 
-  @keyframes tail-balance {
-    0% {
-      transform: rotate(0deg);
-    }
-    40% {
-      transform: rotate(9deg);
-    }
-    75% {
-      transform: rotate(-5deg);
-    }
+  @keyframes tail-steady {
+    0%,
     100% {
       transform: rotate(0deg);
     }
-  }
-
-  @keyframes letter-bob {
-    0% {
-      transform: rotate(0deg);
-    }
-    40% {
-      transform: rotate(6deg);
-    }
-    75% {
-      transform: rotate(-4deg);
-    }
-    100% {
-      transform: rotate(0deg);
+    45% {
+      transform: rotate(3.5deg);
     }
   }
 </style>

@@ -8,7 +8,9 @@
   let indVisible = $state(false);
   let indReady = $state(false);
 
-  const navKey = $derived(store.screen === "received" || store.screen === "sent" ? "board" : store.screen);
+  const navKey = $derived(
+    store.screen === "received" || store.screen === "sent" || store.screen === "resolved" ? "board" : store.screen
+  );
 
   const navItems: { key: string; screen: Screen; label: string }[] = [
     { key: "board", screen: "received", label: "Board" },

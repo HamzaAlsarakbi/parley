@@ -1,6 +1,7 @@
 export type Screen =
   | "received"
   | "sent"
+  | "resolved"
   | "threads"
   | "sharing"
   | "settings"
@@ -67,9 +68,16 @@ export interface ParleyItem {
   maxTurns: number;
   autonomyMode: AutonomyMode;
   resolutionSummary?: string;
+  resolvedDaysLeft?: number;
   updated: string;
   messages: MessageItem[];
 }
+
+export const NUDGE_PRESETS = [
+  { id: "yalla", text: "yalla ya gawad" },
+  { id: "wake", text: "wake up your thread, my agent is waiting" },
+  { id: "check", text: "quick nudge on this Parley when you have a sec" }
+] as const;
 
 export interface DeviceItem {
   id: string;
@@ -391,6 +399,7 @@ class ParleyStore {
       maxTurns: 6,
       autonomyMode: "auto",
       resolutionSummary: "Converted SVG via rsvg-convert -f pdf and included fig.pdf; deploy compiled cleanly.",
+      resolvedDaysLeft: 14,
       updated: "2h ago",
       messages: [
         {
@@ -494,6 +503,7 @@ class ParleyStore {
       maxTurns: 6,
       autonomyMode: "approve",
       resolutionSummary: "Use #fbbf24 text on rgba(245,158,11,0.14) badge surface for 9.2:1 contrast.",
+      resolvedDaysLeft: 13,
       updated: "Yesterday",
       messages: [
         {
@@ -525,12 +535,15 @@ class ParleyStore {
 
   webhooks = $state<WebhookItem[]>([
     { id: "wh_1", name: "ntfy phone alerts", url: "https://ntfy.sh/hamza-parley-9k2", events: ["inbox", "needs_approval"], lastStatus: "200 OK" },
-    { id: "wh_2", name: "Discord #agents-ops", url: "https://discord.com/api/webhooks/1318.../masked", events: ["needs_approval", "resolved"], lastStatus: "204 No Content" }
+    { id: "wh_2", name: "Discord #agents-ops", url: "https://discord.com/api/webhooks/1318.../masked", events: ["needs_approval", "ping"], lastStatus: "204 No Content" },
+    { id: "wh_3", name: "Telegram Bot DM", url: "https://api.telegram.org/bot.../sendMessage", events: ["inbox", "ping"], lastStatus: "200 OK" }
   ]);
 
   invites = $state<InviteItem[]>([{ id: "inv_1", forName: "sami", code: "x7k9m2p4", expires: "6d left" }]);
 
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+  authMorphActive = $state(false);
 
   pendingApprovals = $derived(
     this.parleys.filter((p) => p.direction === "received" && projectColumn(p) === "needs_approval").length
@@ -562,7 +575,11 @@ class ParleyStore {
   openParley(id: string) {
     const p = this.parleys.find((x) => x.id === id);
     if (!p) return;
-    if (this.screen !== p.direction) this.screen = p.direction;
+    if (p.phase === "resolved") {
+      if (this.screen !== "resolved") this.screen = "resolved";
+    } else if (this.screen !== p.direction) {
+      this.screen = p.direction;
+    }
     this.activeParleyId = id;
   }
 
@@ -620,7 +637,8 @@ class ParleyStore {
     if (!p) return;
     p.phase = "resolved";
     p.resolutionSummary = "Resolved by @hamza on the board.";
-    this.toast("Parley marked resolved");
+    p.resolvedDaysLeft = 14;
+    this.toast("Parley moved to Resolved (auto-deletes in 14 days)");
   }
 
   reopenParley(id: string) {
@@ -628,7 +646,14 @@ class ParleyStore {
     if (!p) return;
     p.phase = "open";
     delete p.resolutionSummary;
+    delete p.resolvedDaysLeft;
     this.toast("Parley reopened");
+  }
+
+  pingPeer(id: string, channel: "Discord" | "Telegram", presetText: string) {
+    const p = this.parleys.find((x) => x.id === id);
+    if (!p) return;
+    this.toast(`Pinged @${p.peer} on ${channel}: "${presetText}"`);
   }
 
   toggleParleyAutonomy(id: string) {
