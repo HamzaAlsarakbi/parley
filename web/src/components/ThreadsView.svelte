@@ -1,8 +1,35 @@
 <script lang="ts">
   import { fly } from "svelte/transition";
-  import { store, type AdapterKind, type ThreadItem } from "../lib/mockStore.svelte";
+  import { store, type AdapterKind, type AutonomyMode, type ThreadItem } from "../lib/mockStore.svelte";
 
   let adapterTab = $state<Record<string, AdapterKind>>({});
+  let showRegister = $state(false);
+  let regProject = $state("");
+  let regProjectDesc = $state("");
+  let regSlug = $state("");
+  let regTitle = $state("");
+  let regDesc = $state("");
+  let regAutonomy = $state<AutonomyMode>("approve");
+  let regTurns = $state(6);
+
+  async function submitRegister(e: Event) {
+    e.preventDefault();
+    const ok = await store.registerThread({
+      project: regProject,
+      projectDescription: regProjectDesc,
+      slug: regSlug,
+      title: regTitle,
+      description: regDesc,
+      defaultAutonomy: regAutonomy,
+      defaultMaxTurns: regTurns
+    });
+    if (ok) {
+      showRegister = false;
+      regSlug = "";
+      regTitle = "";
+      regDesc = "";
+    }
+  }
 
   function currentTab(key: string, th: ThreadItem): AdapterKind {
     return adapterTab[key] ?? th.binding?.kind ?? "bb";
@@ -29,16 +56,62 @@
         <div class="eyebrow">Permanent agent endpoints</div>
         <h1>Threads</h1>
       </div>
-      <button class="btn seal" onclick={() => store.toast("Agents can also call register_thread over MCP")}>
-        Register thread
+      <button class="btn seal" onclick={() => (showRegister = !showRegister)}>
+        {showRegister ? "Cancel" : "Register thread"}
       </button>
     </div>
+
+    {#if showRegister}
+      <form class="panel" onsubmit={submitRegister}>
+        <div class="panel-head"><h2>Register permanent thread</h2></div>
+        <div class="panel-body stack">
+          <div class="reg-grid">
+            <div>
+              <div class="rail-label" style="margin-bottom:6px">Project slug</div>
+              <input class="field mono" required bind:value={regProject} placeholder="jobify" />
+            </div>
+            <div>
+              <div class="rail-label" style="margin-bottom:6px">Thread slug</div>
+              <input class="field mono" required bind:value={regSlug} placeholder="dutch-helper" />
+            </div>
+            <div>
+              <div class="rail-label" style="margin-bottom:6px">Title</div>
+              <input class="field" required bind:value={regTitle} placeholder="Dutch pipeline and backend" />
+            </div>
+            <div>
+              <div class="rail-label" style="margin-bottom:6px">Default autonomy</div>
+              <select class="field" bind:value={regAutonomy}>
+                <option value="approve">Approve</option>
+                <option value="auto">Auto-reply</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <div class="rail-label" style="margin-bottom:6px">Thread description</div>
+            <input class="field" bind:value={regDesc} placeholder="What questions this thread answers" />
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:10px;align-items:center">
+            <span class="mono" style="font-size:12px;color:var(--ash)">Turn cap</span>
+            <input class="field mono num" type="number" min="1" max="20" bind:value={regTurns} style="width:72px" />
+            <button type="submit" class="btn seal">Save thread</button>
+          </div>
+        </div>
+      </form>
+    {/if}
+
+    {#if store.projects.length === 0}
+      <div class="panel">
+        <div class="panel-body" style="color:var(--ash)">
+          No threads registered yet. Click Register thread above or call <code>register_thread</code> over MCP.
+        </div>
+      </div>
+    {/if}
 
     {#each store.projects as proj (proj.slug)}
       <section class="proj-group">
         <div class="proj-head">
           <div class="proj-name">
-            <span>hamza / {proj.slug}</span>
+            <span>{store.currentUser} / {proj.slug}</span>
             <span class="badge">{proj.threads.length} threads</span>
           </div>
           <span class="proj-desc">{proj.description}</span>
@@ -76,8 +149,11 @@
             <div class="thread-controls">
               <select
                 class="filter-sel"
-                bind:value={th.defaultAutonomy}
-                onchange={() => store.toast(`Default autonomy updated for ${key}`)}
+                value={th.defaultAutonomy}
+                onchange={(e) =>
+                  store.updateThread(proj.slug, th.slug, {
+                    default_autonomy: (e.currentTarget as HTMLSelectElement).value as AutonomyMode
+                  })}
               >
                 <option value="approve">Default: Approve</option>
                 <option value="auto">Default: Auto ({th.defaultMaxTurns} turns)</option>
@@ -85,10 +161,7 @@
               <button
                 class="btn sm"
                 class:seal={th.paused}
-                onclick={() => {
-                  th.paused = !th.paused;
-                  store.toast(`${key} ${th.paused ? "paused" : "resumed"}`);
-                }}
+                onclick={() => store.updateThread(proj.slug, th.slug, { paused: !th.paused })}
               >
                 {th.paused ? "Resume" : "Pause"}
               </button>
@@ -169,6 +242,11 @@
     gap: 6px;
     margin-bottom: 6px;
   }
+  .reg-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
   .thread-controls {
     display: flex;
     align-items: center;
@@ -180,7 +258,12 @@
     .thread-row {
       grid-template-columns: 1fr;
     }
-    .thread-controls {
+    .reg-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+  .thread-controls {
       justify-content: flex-start;
     }
   }

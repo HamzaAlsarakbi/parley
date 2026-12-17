@@ -12,13 +12,17 @@
     store.screen === "received" || store.screen === "sent" || store.screen === "resolved" ? "board" : store.screen
   );
 
-  const navItems: { key: string; screen: Screen; label: string }[] = [
-    { key: "board", screen: "received", label: "Board" },
-    { key: "threads", screen: "threads", label: "Threads" },
-    { key: "sharing", screen: "sharing", label: "Sharing" },
-    { key: "settings", screen: "settings", label: "Settings" },
-    { key: "operator", screen: "operator", label: "Operator" }
-  ];
+  const navItems = $derived(
+    (
+      [
+        { key: "board", screen: "received", label: "Board" },
+        { key: "threads", screen: "threads", label: "Threads" },
+        { key: "sharing", screen: "sharing", label: "Sharing" },
+        { key: "settings", screen: "settings", label: "Settings" },
+        ...(store.isOperator ? [{ key: "operator", screen: "operator", label: "Operator" }] : [])
+      ] as { key: string; screen: Screen; label: string }[]
+    )
+  );
 
   function measureIndicator() {
     if (!navEl) return;
@@ -103,9 +107,13 @@
       <kbd>Ctrl K</kbd>
     </button>
 
-    <button class="me-btn" onclick={() => store.go("settings")} title="Signed in as hamza (operator)">
-      <span class="av" style="background:#f59e0b">H</span>
-      <span>hamza</span>
+    <button
+      class="me-btn"
+      onclick={() => store.go("settings")}
+      title={`Signed in as @${store.currentUser}${store.isOperator ? " (operator)" : ""}`}
+    >
+      <span class="av" style="background:#f59e0b">{store.currentUser[0]?.toUpperCase() ?? "P"}</span>
+      <span>{store.currentUser}</span>
     </button>
   </div>
 </header>

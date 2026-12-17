@@ -54,17 +54,31 @@
         ]
   );
 
-  function getOwnDraft(p: ParleyItem) {
-    return p.messages.find(
+  function hasOwnDraft(p: ParleyItem): boolean {
+    if (!p.messagesLoaded && p.hasOwnDraft !== undefined) return p.hasOwnDraft;
+    return p.messages.some(
       (m) =>
         m.state === "draft" &&
         ((p.direction === "received" && m.side === "target") || (p.direction === "sent" && m.side === "requester"))
     );
   }
 
+  function draftHoldReason(p: ParleyItem) {
+    if (!p.messagesLoaded && p.draftHoldReason) return p.draftHoldReason;
+    return p.messages.find((m) => m.state === "draft")?.holdReason;
+  }
+
   function sentTurnLabel(p: ParleyItem) {
-    const n = p.messages.filter((m) => m.state === "sent").length;
+    const n = !p.messagesLoaded && p.sentTurns !== undefined
+      ? p.sentTurns
+      : p.messages.filter((m) => m.state === "sent").length;
     return n === 1 ? "1 turn" : `${n} turns`;
+  }
+
+  function cardSnippet(p: ParleyItem): string {
+    if (p.resolutionSummary) return p.resolutionSummary;
+    const last = p.messages[p.messages.length - 1];
+    return last?.body ?? p.snippet ?? "";
   }
 </script>
 
@@ -116,8 +130,11 @@
       </div>
 
       <div class="sse-pill">
-        <span class="dot online"></span>
-        <span>SSE live · 2 threads online</span>
+        <span class={`dot ${store.sseConnected ? "online" : "idle"}`}></span>
+        <span>
+          {store.sseConnected ? "SSE live" : "Connecting"} · {store.onlineThreadCount}
+          {store.onlineThreadCount === 1 ? " thread online" : " threads online"}
+        </span>
       </div>
     </div>
   </div>
@@ -190,12 +207,11 @@
                 <div class="col-empty" in:fade={{ duration: 160 }}>Nothing here</div>
               {:else}
                 {#each cards as p (p.id)}
-                  {@const draft = getOwnDraft(p)}
-                  {@const capReached = draft?.holdReason === "turn_cap_reached"}
-                  {@const lastMsg = p.messages[p.messages.length - 1]}
+                  {@const ownDraft = hasOwnDraft(p)}
+                  {@const capReached = draftHoldReason(p) === "turn_cap_reached"}
                   <div
                     class="card"
-                    class:draft-hot={Boolean(draft)}
+                    class:draft-hot={ownDraft}
                     role="button"
                     tabindex="0"
                     animate:flip={{ duration: 240, easing: cubicOut }}
@@ -218,7 +234,7 @@
                     </div>
 
                     <div class="card-subj">{p.subject}</div>
-                    <div class="card-snip">{p.resolutionSummary ?? lastMsg.body}</div>
+                    <div class="card-snip">{cardSnippet(p)}</div>
 
                     <div class="card-foot">
                       <span class="addr">
@@ -248,7 +264,7 @@
                       {/if}
                     </div>
 
-                    {#if draft}
+                    {#if ownDraft}
                       <div class="card-actions">
                         <button
                           class="btn xs seal"

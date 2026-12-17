@@ -1,0 +1,11 @@
+target/
+.git/
+.data/
+web/node_modules/
+web/dist/
+mockups/
+*.db
+*.db-shm
+*.db-wal
+secret.key
+vapid.key

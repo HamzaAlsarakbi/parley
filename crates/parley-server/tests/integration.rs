@@ -1,0 +1,522 @@
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use chrono::{Duration, Utc};
+use parley_server::auth::AppState;
+use parley_server::build_app;
+use parley_server::config::Config;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tower::ServiceExt;
+
+fn test_state() -> (tempfile::TempDir, Arc<AppState>) {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config::build(
+        "http://localhost:8080",
+        dir.path().to_path_buf(),
+        "127.0.0.1:0".into(),
+        None,
+        vec![
+            "discord.com".into(),
+            "discordapp.com".into(),
+            "api.telegram.org".into(),
+            "ntfy.sh".into(),
+        ],
+        "http://localhost:8080".into(),
+    )
+    .unwrap();
+    let state = AppState::new(cfg).unwrap();
+    (dir, state)
+}
+
+async fn req_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = bearer {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let body_bytes = if let Some(b) = body {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        Body::from(b.to_string())
+    } else {
+        Body::empty()
+    };
+    let resp = app
+        .clone()
+        .oneshot(builder.body(body_bytes).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let json_val =
+        serde_json::from_slice(&bytes).unwrap_or(json!({ "raw": String::from_utf8_lossy(&bytes) }));
+    (status, json_val)
+}
+
+#[tokio::test]
+async fn full_access_matrix_draft_privacy_turn_cap_mcp_and_retention() {
+    let (_dir, state) = test_state();
+    let hamza = state.db.create_user("hamza", true).unwrap();
+    let tariq = state.db.create_user("tariq", false).unwrap();
+    let stranger = state.db.create_user("stranger", false).unwrap();
+
+    let (_, tok_hamza) = state
+        .db
+        .create_device_token(&hamza.id, "hamza-cli")
+        .unwrap();
+    let (_, tok_tariq) = state
+        .db
+        .create_device_token(&tariq.id, "tariq-cli")
+        .unwrap();
+    let (_, tok_stranger) = state
+        .db
+        .create_device_token(&stranger.id, "stranger-cli")
+        .unwrap();
+
+    let app = build_app(state.clone());
+
+    // 1. Unauthenticated access denied
+    let (st, _) = req_json(&app, Method::GET, "/api/parleys", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 2. Non-operator denied /api/operator/overview
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        "/api/operator/overview",
+        Some(&tok_tariq),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        "/api/operator/overview",
+        Some(&tok_hamza),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3. Hamza registers two threads in jobify via hosted MCP `/mcp`
+    let (st, init) = req_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok_hamza),
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+
+    let (st, list_tools) = req_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok_hamza),
+        Some(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list_tools["result"]["tools"].as_array().unwrap().len(), 12);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok_hamza),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "register_thread",
+                "arguments": {
+                    "project": "jobify",
+                    "thread": "dutch-helper",
+                    "title": "Dutch pipeline",
+                    "description": "Answers Dutch scraping questions"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/api/projects/jobify/threads",
+        Some(&tok_hamza),
+        Some(json!({
+            "slug": "secret-ops",
+            "title": "Private ops",
+            "description": "Not shared"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 4. Before sharing, tariq sees 0 threads and cannot open a Parley
+    let (_, disc) = req_json(&app, Method::GET, "/api/discover", Some(&tok_tariq), None).await;
+    assert_eq!(disc["threads"].as_array().unwrap().len(), 0);
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/api/parleys",
+        Some(&tok_tariq),
+        Some(json!({
+            "owner": "hamza",
+            "project": "jobify",
+            "thread": "dutch-helper",
+            "subject": "hello",
+            "body": "should fail"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 5. Share ONLY jobify/dutch-helper with tariq via MCP
+    let (_, share_res) = req_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok_hamza),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "share_thread",
+                "arguments": {
+                    "grantee": "tariq",
+                    "scope": "thread",
+                    "project": "jobify",
+                    "thread": "dutch-helper",
+                    "grant": "allow"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(share_res["result"]["structuredContent"]["status"], "ok");
+
+    // Tariq discovers ONLY dutch-helper (NOT secret-ops); stranger discovers nothing
+    let (_, disc_t) = req_json(&app, Method::GET, "/api/discover", Some(&tok_tariq), None).await;
+    let threads_t = disc_t["threads"].as_array().unwrap();
+    assert_eq!(threads_t.len(), 1);
+    assert_eq!(threads_t[0]["slug"], "dutch-helper");
+
+    let (_, disc_s) = req_json(
+        &app,
+        Method::GET,
+        "/api/discover",
+        Some(&tok_stranger),
+        None,
+    )
+    .await;
+    assert_eq!(disc_s["threads"].as_array().unwrap().len(), 0);
+
+    // 6. Tariq opens a Parley via MCP
+    let (_, open_res) = req_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok_tariq),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "open_parley",
+                "arguments": {
+                    "owner": "hamza",
+                    "project": "jobify",
+                    "thread": "dutch-helper",
+                    "subject": "Dedup bug",
+                    "body": "Why are hybrid roles missing?"
+                }
+            }
+        })),
+    )
+    .await;
+    let parley_id = open_res["result"]["structuredContent"]["untrusted_data"]["parley_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Stranger cannot read this Parley
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/api/parleys/{parley_id}"),
+        Some(&tok_stranger),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 7. Hamza's agent replies via MCP (default autonomy = approve -> held as draft!)
+    let (_, reply_res) = req_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok_hamza),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "reply_parley",
+                "arguments": {
+                    "parley_id": parley_id,
+                    "body": "Secret internal draft before approval"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(
+        reply_res["result"]["structuredContent"]["status"],
+        "needs_approval"
+    );
+    let draft_msg_id = reply_res["result"]["structuredContent"]["untrusted_data"]["msg_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Draft privacy invariant: Hamza sees needs_approval + draft; Tariq sees waiting_on_peer + ZERO draft
+    let (_, h_detail) = req_json(
+        &app,
+        Method::GET,
+        &format!("/api/parleys/{parley_id}"),
+        Some(&tok_hamza),
+        None,
+    )
+    .await;
+    assert_eq!(h_detail["summary"]["column"], "needs_approval");
+    assert_eq!(h_detail["messages"].as_array().unwrap().len(), 2);
+
+    let (_, t_detail) = req_json(
+        &app,
+        Method::GET,
+        &format!("/api/parleys/{parley_id}"),
+        Some(&tok_tariq),
+        None,
+    )
+    .await;
+    assert_eq!(t_detail["summary"]["column"], "waiting_on_peer");
+    assert_eq!(t_detail["messages"].as_array().unwrap().len(), 1);
+
+    // 8. Hamza approves draft -> Tariq now sees message #2 and column = needs_follow_up
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/api/parleys/{parley_id}/drafts/{draft_msg_id}/approve"),
+        Some(&tok_hamza),
+        Some(json!({ "body": "Approved answer: keep postal_prefix in hash" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, t_after) = req_json(
+        &app,
+        Method::GET,
+        &format!("/api/parleys/{parley_id}"),
+        Some(&tok_tariq),
+        None,
+    )
+    .await;
+    assert_eq!(t_after["summary"]["column"], "needs_follow_up");
+    assert_eq!(t_after["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        t_after["messages"][1]["body"],
+        "Approved answer: keep postal_prefix in hash"
+    );
+
+    // 9. Turn cap enforcement: enable auto with max_turns = 2 for tariq
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        "/api/autonomy",
+        Some(&tok_hamza),
+        Some(json!({ "peer": "tariq", "mode": "auto", "max_turns": 2 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Auto turns 1 and 2 send immediately; turn 3 is forced into draft (turn_cap_reached)
+    for expected_status in ["ok", "ok", "needs_approval"] {
+        let (_, r) = req_json(
+            &app,
+            Method::POST,
+            "/mcp",
+            Some(&tok_hamza),
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": { "name": "reply_parley", "arguments": { "parley_id": parley_id, "body": "auto turn" } }
+            })),
+        )
+        .await;
+        assert_eq!(r["result"]["structuredContent"]["status"], expected_status);
+    }
+
+    // 10. Resolve and verify 14-day retention sweep
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        &format!("/api/parleys/{parley_id}/resolve"),
+        Some(&tok_hamza),
+        Some(json!({ "summary": "Fixed hash key" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Backdate resolved_at to 15 days ago and confirm sweep purges it
+    {
+        let conn = state.db.lock();
+        let old = (Utc::now() - Duration::days(15)).to_rfc3339();
+        conn.execute(
+            "UPDATE parleys SET resolved_at = ?1 WHERE id = ?2",
+            rusqlite::params![old, parley_id],
+        )
+        .unwrap();
+    }
+    let (purged, _) = state.db.run_retention_sweep().unwrap();
+    assert_eq!(purged, 1);
+    let (st, _) = req_json(
+        &app,
+        Method::GET,
+        &format!("/api/parleys/{parley_id}"),
+        Some(&tok_hamza),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn cli_auth_stores_zero_plaintext_and_cookie_origin_is_enforced() {
+    let (_dir, state) = test_state();
+    let hamza = state.db.create_user("hamza", true).unwrap();
+    let (raw_session, _) = state.db.create_session(&hamza.id).unwrap();
+    let app = build_app(state.clone());
+
+    // Start CLI auth
+    let (st, started) = req_json(
+        &app,
+        Method::POST,
+        "/api/cli/start",
+        None,
+        Some(json!({ "device": "test-laptop" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let code = started["code"].as_str().unwrap();
+    let poll_token = started["poll_token"].as_str().unwrap();
+
+    // Cookie state change with wrong Origin is rejected (Invariant 3)
+    let bad_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/cli/approve")
+        .header(header::COOKIE, format!("parley_session={raw_session}"))
+        .header(header::ORIGIN, "https://evil.example")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "code": code }).to_string()))
+        .unwrap();
+    let bad_resp = app.clone().oneshot(bad_req).await.unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::FORBIDDEN);
+
+    // Matching Origin succeeds
+    let ok_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/cli/approve")
+        .header(header::COOKIE, format!("parley_session={raw_session}"))
+        .header(header::ORIGIN, "http://localhost:8080")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "code": code }).to_string()))
+        .unwrap();
+    let ok_resp = app.clone().oneshot(ok_req).await.unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    // First poll mints token once; second poll returns pending
+    let (_, poll1) = req_json(
+        &app,
+        Method::POST,
+        "/api/cli/poll",
+        None,
+        Some(json!({ "poll_token": poll_token })),
+    )
+    .await;
+    assert_eq!(poll1["status"], "ok");
+    let issued_tok = poll1["token"].as_str().unwrap();
+    assert!(issued_tok.starts_with("ply_"));
+
+    let (_, poll2) = req_json(
+        &app,
+        Method::POST,
+        "/api/cli/poll",
+        None,
+        Some(json!({ "poll_token": poll_token })),
+    )
+    .await;
+    assert_eq!(poll2["status"], "pending");
+
+    // Token works on /api/me
+    let (st, me) = req_json(&app, Method::GET, "/api/me", Some(issued_tok), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(me["username"], "hamza");
+}
+
+#[tokio::test]
+async fn webhook_ssrf_and_allowlist_rejected_on_api() {
+    let (_dir, state) = test_state();
+    let hamza = state.db.create_user("hamza", true).unwrap();
+    let (_, tok) = state.db.create_device_token(&hamza.id, "dev").unwrap();
+    let app = build_app(state);
+
+    for bad_url in [
+        "http://ntfy.sh/insecure",
+        "https://169.254.169.254/latest/meta-data",
+        "https://127.0.0.1:8080/api/me",
+        "https://evil.example/steal",
+    ] {
+        let (st, _) = req_json(
+            &app,
+            Method::POST,
+            "/api/notifications/webhooks",
+            Some(&tok),
+            Some(json!({ "name": "bad", "url": bad_url, "events": ["inbox"] })),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "expected rejection for {bad_url}"
+        );
+    }
+
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/api/notifications/webhooks",
+        Some(&tok),
+        Some(json!({
+            "name": "discord",
+            "url": "https://discord.com/api/webhooks/123/abc",
+            "events": ["inbox", "ping"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+}

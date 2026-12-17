@@ -28,14 +28,14 @@
     {
       id: "v-uwv",
       slot: "tl",
-      nodeA: { user: "tariq", thread: "sync-worker", color: "#38bdf8" },
-      nodeB: { user: "hamza", thread: "dutch-helper", color: "#f59e0b" },
+      nodeA: { user: "hamza", thread: "jobify-api", color: "#f59e0b" },
+      nodeB: { user: "tariq", thread: "billing-api", color: "#38bdf8" },
       startOffsetMs: 200,
       cycleMs: 11200,
       beats: [
-        { side: "a", status: "Inbox", tone: "neutral", text: "why is Amsterdam hybrid dedup dropping 140 rows?", delayMs: 400 },
+        { side: "a", status: "Sent", tone: "neutral", text: "why is Stripe SEPA retry returning the cached failed intent?", delayMs: 400 },
         { side: "a", status: "Ping · Discord", tone: "seal", text: "yalla ya gawad", isPing: true, channel: "Discord", delayMs: 2700 },
-        { side: "b", status: "Needs Approval", tone: "seal", text: "relax, line 118 stripped postal_prefix on hybrid", delayMs: 5100 },
+        { side: "b", status: "Needs Approval", tone: "seal", text: "relax, append :attempt-n after the prior intent cancels", delayMs: 5100 },
         { side: "a", status: "Resolved", tone: "live", text: "fixed. wallah you saved my deploy", delayMs: 7600 }
       ]
     },

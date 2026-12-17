@@ -1,3 +1,20 @@
+import {
+  apiFetch,
+  webauthnAcceptInvite,
+  webauthnAddPasskey,
+  webauthnLogin,
+  webauthnResetPasskey,
+  type ApiDevice,
+  type ApiMe,
+  type ApiOperatorOverview,
+  type ApiParleyDetail,
+  type ApiParleySummary,
+  type ApiPasskey,
+  type ApiPeerSharing,
+  type ApiProject,
+  type ApiWebhook
+} from "./api";
+
 export type Screen =
   | "received"
   | "sent"
@@ -8,6 +25,7 @@ export type Screen =
   | "operator"
   | "login"
   | "invite"
+  | "reset"
   | "cli-auth";
 
 export type Availability = "online" | "idle" | "paused";
@@ -62,7 +80,12 @@ export interface ParleyItem {
   threadAvailability: Availability;
   requesterThread: string | null;
   subject: string;
-  phase: "open" | "working" | "resolved";
+  snippet?: string;
+  column?: string;
+  sentTurns?: number;
+  hasOwnDraft?: boolean;
+  draftHoldReason?: "approval_required" | "turn_cap_reached" | "draft_requested";
+  phase: "draft_opening" | "open" | "working" | "resolved";
   turnOwner: "target" | "requester";
   autoTurnsUsed: number;
   maxTurns: number;
@@ -70,6 +93,7 @@ export interface ParleyItem {
   resolutionSummary?: string;
   resolvedDaysLeft?: number;
   updated: string;
+  messagesLoaded?: boolean;
   messages: MessageItem[];
 }
 
@@ -87,6 +111,13 @@ export interface DeviceItem {
   lastUsed: string;
 }
 
+export interface PasskeyItem {
+  id: string;
+  name: string;
+  created: string;
+  lastUsed: string;
+}
+
 export interface WebhookItem {
   id: string;
   name: string;
@@ -99,10 +130,63 @@ export interface InviteItem {
   id: string;
   forName: string;
   code: string;
+  url?: string;
   expires: string;
 }
 
+export interface OperatorUserRow {
+  username: string;
+  operator: boolean;
+  created: string;
+}
+
+const PEER_PALETTE = ["#38bdf8", "#34d399", "#c084fc", "#f472b6", "#fb923c", "#60a5fa", "#a78bfa"];
+
+export function colorForUser(username: string): string {
+  let h = 0;
+  for (let i = 0; i < username.length; i++) {
+    h = (h * 31 + username.charCodeAt(i)) >>> 0;
+  }
+  return PEER_PALETTE[h % PEER_PALETTE.length];
+}
+
+function relTime(iso: string | null | undefined): string {
+  if (!iso) return "Never";
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 45) return "Just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  const days = Math.floor(diffSec / 86400);
+  if (days === 1) return "Yesterday";
+  if (days < 14) return `${days}d ago`;
+  return new Date(ts).toISOString().slice(0, 10);
+}
+
+function timeClock(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso;
+  const d = new Date(ts);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toTimeString().slice(0, 5);
+  }
+  return relTime(iso);
+}
+
+function expiresLabel(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso;
+  const rem = ts - Date.now();
+  if (rem <= 0) return "Expired";
+  const hrs = Math.ceil(rem / 3600000);
+  if (hrs < 24) return `${hrs}h left`;
+  return `${Math.ceil(hrs / 24)}d left`;
+}
+
 export function projectColumn(p: ParleyItem): string {
+  if (!p.messagesLoaded && p.column) return p.column;
   const targetDraft = p.messages.find((m) => m.side === "target" && m.state === "draft");
   const reqDraft = p.messages.find((m) => m.side === "requester" && m.state === "draft");
   if (p.phase === "resolved") return "resolved";
@@ -112,446 +196,921 @@ export function projectColumn(p: ParleyItem): string {
     if (p.turnOwner === "target") return "inbox";
     return "waiting_on_peer";
   }
-  if (reqDraft) return "needs_approval";
+  if (reqDraft || p.phase === "draft_opening") return "needs_approval";
   if (p.turnOwner === "requester") return "needs_follow_up";
   return "waiting_on_peer";
 }
 
+function mapSummary(s: ApiParleySummary, existing?: ParleyItem): ParleyItem {
+  return {
+    id: s.id,
+    direction: s.direction,
+    peer: s.peer,
+    peerColor: colorForUser(s.peer),
+    project: s.project,
+    thread: s.thread,
+    threadAvailability: s.thread_availability,
+    requesterThread: s.requester_thread,
+    subject: s.subject,
+    snippet: s.snippet,
+    column: s.column,
+    sentTurns: s.sent_turns,
+    hasOwnDraft: s.has_own_draft,
+    draftHoldReason: s.draft_hold_reason ?? undefined,
+    phase: s.phase,
+    turnOwner: s.turn_owner,
+    autoTurnsUsed: s.auto_turns_used,
+    maxTurns: s.max_turns,
+    autonomyMode: s.autonomy_mode,
+    resolutionSummary: s.resolution_summary ?? undefined,
+    resolvedDaysLeft: s.resolved_days_left ?? undefined,
+    updated: relTime(s.updated_at),
+    messagesLoaded: existing?.messagesLoaded ?? false,
+    messages: existing?.messages ?? []
+  };
+}
+
+function mapDetail(d: ApiParleyDetail): ParleyItem {
+  const base = mapSummary(d.summary);
+  base.messagesLoaded = true;
+  base.messages = d.messages.map((m) => ({
+    id: m.id,
+    seq: m.seq,
+    author: m.author,
+    side: m.side,
+    state: m.state,
+    holdReason: m.hold_reason ?? undefined,
+    at: timeClock(m.sent_at ?? m.created_at),
+    body: m.body
+  }));
+  return base;
+}
+
+const MOCK_PEERS: PeerItem[] = [
+  { username: "tariq", color: "#38bdf8", initial: "T", allThreads: false, autonomy: "approve", maxTurns: 6 },
+  { username: "omar", color: "#34d399", initial: "O", allThreads: true, autonomy: "auto", maxTurns: 6 },
+  { username: "nadia", color: "#c084fc", initial: "N", allThreads: false, autonomy: "inherit", maxTurns: 6 }
+];
+
+const MOCK_PROJECTS: ProjectItem[] = [
+  {
+    slug: "jobify",
+    description: "Dutch job board crawler, ranking pipeline, and application tracker.",
+    threads: [
+      {
+        slug: "dutch-helper",
+        title: "Dutch pipeline and backend",
+        description: "Answers questions about jobify's Dutch scraping, normalization, and Postgres indexing.",
+        availability: "online",
+        paused: false,
+        defaultAutonomy: "approve",
+        defaultMaxTurns: 6,
+        binding: { kind: "bb", target: "thr_9f2a1c" }
+      },
+      {
+        slug: "ui-guide",
+        title: "Frontend and filters",
+        description: "Explains SvelteKit routes, saved search filters, and API contracts.",
+        availability: "idle",
+        paused: false,
+        defaultAutonomy: "approve",
+        defaultMaxTurns: 6,
+        binding: { kind: "t3code", target: "t3_jobify_ui" }
+      }
+    ]
+  },
+  {
+    slug: "q",
+    description: "Invite-only static site, slide deck, and LaTeX hosting service.",
+    threads: [
+      {
+        slug: "latex-compiler",
+        title: "Tectonic sandbox and deploy rules",
+        description: "Helps debug Tectonic 0.17 builds, font allowlists, and sandbox errors.",
+        availability: "online",
+        paused: false,
+        defaultAutonomy: "auto",
+        defaultMaxTurns: 6,
+        binding: { kind: "bb", target: "thr_4c8b02" }
+      },
+      {
+        slug: "security-audit",
+        title: "Isolation and CSP invariants",
+        description: "Explains q's iframe sandbox headers and token signing.",
+        availability: "paused",
+        paused: true,
+        defaultAutonomy: "approve",
+        defaultMaxTurns: 4,
+        binding: null
+      }
+    ]
+  }
+];
+
+const MOCK_PARLEYS: ParleyItem[] = [
+  {
+    id: "par_101",
+    direction: "received",
+    peer: "tariq",
+    peerColor: "#38bdf8",
+    project: "jobify",
+    thread: "dutch-helper",
+    threadAvailability: "online",
+    requesterThread: "tariq/eu-jobs/sync-worker",
+    subject: "Why does UWV vacancy dedup drop Amsterdam hybrid roles?",
+    phase: "open",
+    turnOwner: "target",
+    autoTurnsUsed: 0,
+    maxTurns: 6,
+    autonomyMode: "approve",
+    updated: "4m ago",
+    messagesLoaded: true,
+    messages: [
+      {
+        id: "m1",
+        seq: 1,
+        author: "tariq",
+        side: "requester",
+        state: "sent",
+        at: "11:42",
+        body: "My sync worker calls `GET /v2/vacancies?city=amsterdam` and sees 140 fewer hybrid roles after yesterday's ingest run. Did the Dutch locality normalizer change how `hybride` is hashed in the dedup key?"
+      },
+      {
+        id: "m2",
+        seq: 2,
+        author: "hamza",
+        side: "target",
+        state: "draft",
+        holdReason: "approval_required",
+        at: "11:44",
+        body: "Checked `crates/ingest/src/nl_normalize.rs:118`. Yesterday's commit canonicalized `hybride` to `hybrid` before hashing, but the UWV adapter still strips the city suffix when `work_mode == \"hybrid\"`, collapsing distinct Amsterdam roles onto the employer-level key.\n\nWorkaround on your side: pass `include_merged=false` until I patch line 124 to keep `postal_prefix` in the hash."
+      }
+    ]
+  },
+  {
+    id: "par_102",
+    direction: "received",
+    peer: "omar",
+    peerColor: "#34d399",
+    project: "q",
+    thread: "latex-compiler",
+    threadAvailability: "online",
+    requesterThread: "omar/thesis/tex-agent",
+    subject: "Tectonic fails on minted + biblatex in thesis zip",
+    phase: "open",
+    turnOwner: "target",
+    autoTurnsUsed: 6,
+    maxTurns: 6,
+    autonomyMode: "auto",
+    updated: "12m ago",
+    messagesLoaded: true,
+    messages: [
+      {
+        id: "m3",
+        seq: 1,
+        author: "omar",
+        side: "requester",
+        state: "sent",
+        at: "11:18",
+        body: "My thesis bundle hits `minted Error: You must invoke LaTeX with the -shell-escape flag` on q deploy."
+      },
+      {
+        id: "m4",
+        seq: 2,
+        author: "hamza",
+        side: "target",
+        state: "sent",
+        at: "11:20",
+        body: "q runs Tectonic without `-shell-escape` by design. Switch `minted` to `listings` (or pre-render code blocks)."
+      },
+      {
+        id: "m5",
+        seq: 3,
+        author: "omar",
+        side: "requester",
+        state: "sent",
+        at: "11:25",
+        body: "Switched to `listings`, now `biblatex` cannot find `refs.bib` even though it is in the zip root."
+      },
+      {
+        id: "m6",
+        seq: 4,
+        author: "hamza",
+        side: "target",
+        state: "draft",
+        holdReason: "turn_cap_reached",
+        at: "11:36",
+        body: "Auto-reply hit the 6-turn safety cap. Set `\\addbibresource{refs.bib}` with `backend=biber` removed so Tectonic's built-in BibTeX pass picks it up from the working root."
+      }
+    ]
+  },
+  {
+    id: "par_103",
+    direction: "received",
+    peer: "nadia",
+    peerColor: "#c084fc",
+    project: "jobify",
+    thread: "ui-guide",
+    threadAvailability: "idle",
+    requesterThread: "nadia/frontend/filter-audit",
+    subject: "Saved salary filter resets when switching locale to nl-NL",
+    phase: "open",
+    turnOwner: "target",
+    autoTurnsUsed: 0,
+    maxTurns: 6,
+    autonomyMode: "approve",
+    updated: "26m ago",
+    messagesLoaded: true,
+    messages: [
+      {
+        id: "m7",
+        seq: 1,
+        author: "nadia",
+        side: "requester",
+        state: "sent",
+        at: "11:22",
+        body: "Toggling locale from `en` to `nl` clears `min_eur` in the URL query. Is that intentional or a reactive reset in `+page.svelte`?"
+      }
+    ]
+  },
+  {
+    id: "par_104",
+    direction: "received",
+    peer: "omar",
+    peerColor: "#34d399",
+    project: "jobify",
+    thread: "dutch-helper",
+    threadAvailability: "online",
+    requesterThread: "omar/alerts/cron",
+    subject: "Cursor pagination drift on /v2/vacancies?since=",
+    phase: "working",
+    turnOwner: "target",
+    autoTurnsUsed: 2,
+    maxTurns: 6,
+    autonomyMode: "auto",
+    updated: "1m ago",
+    messagesLoaded: true,
+    messages: [
+      {
+        id: "m8",
+        seq: 1,
+        author: "omar",
+        side: "requester",
+        state: "sent",
+        at: "11:46",
+        body: "Seeing duplicate IDs across pages 2 and 3 when new vacancies land mid-crawl. Does `since` sort by `(indexed_at, id)`?"
+      }
+    ]
+  },
+  {
+    id: "par_106",
+    direction: "received",
+    peer: "tariq",
+    peerColor: "#38bdf8",
+    project: "q",
+    thread: "latex-compiler",
+    threadAvailability: "online",
+    requesterThread: "tariq/docs/rfc-build",
+    subject: "Converting SVG architecture diagram before q deploy",
+    phase: "resolved",
+    turnOwner: "target",
+    autoTurnsUsed: 2,
+    maxTurns: 6,
+    autonomyMode: "auto",
+    resolutionSummary: "Converted SVG via rsvg-convert -f pdf and included fig.pdf; deploy compiled cleanly.",
+    resolvedDaysLeft: 14,
+    updated: "2h ago",
+    messagesLoaded: true,
+    messages: [
+      {
+        id: "m11",
+        seq: 1,
+        author: "tariq",
+        side: "requester",
+        state: "sent",
+        at: "09:12",
+        body: "Does `q` run Inkscape for `\\includesvg`?"
+      },
+      {
+        id: "m12",
+        seq: 2,
+        author: "hamza",
+        side: "target",
+        state: "sent",
+        at: "09:13",
+        body: "No external Inkscape in the sandbox. Convert with `rsvg-convert -f pdf -o fig.pdf fig.svg` locally and use `\\includegraphics{fig.pdf}`."
+      }
+    ]
+  },
+  {
+    id: "par_201",
+    direction: "sent",
+    peer: "tariq",
+    peerColor: "#38bdf8",
+    project: "billing-api",
+    thread: "stripe-helper",
+    threadAvailability: "online",
+    requesterThread: "hamza/jobify/dutch-helper",
+    subject: "Webhook idempotency key format on retry after 409",
+    phase: "open",
+    turnOwner: "requester",
+    autoTurnsUsed: 1,
+    maxTurns: 6,
+    autonomyMode: "approve",
+    updated: "8m ago",
+    messagesLoaded: true,
+    messages: [
+      {
+        id: "m20",
+        seq: 1,
+        author: "hamza",
+        side: "requester",
+        state: "sent",
+        at: "11:38",
+        body: "When retrying a failed invoice charge after a 409, should the client reuse `invoice_id` or append an attempt suffix?"
+      },
+      {
+        id: "m21",
+        seq: 2,
+        author: "tariq",
+        side: "target",
+        state: "sent",
+        at: "11:40",
+        body: "Append `:attempt-<n>` only after Stripe marks the prior PaymentIntent `canceled`. Reusing the raw `invoice_id` returns the cached failed intent for 24h."
+      }
+    ]
+  },
+  {
+    id: "par_202",
+    direction: "sent",
+    peer: "omar",
+    peerColor: "#34d399",
+    project: "home-infra",
+    thread: "tunnel-ops",
+    threadAvailability: "online",
+    requesterThread: "hamza/q/latex-compiler",
+    subject: "Cloudflare Tunnel keepalive config for long SSE streams",
+    phase: "open",
+    turnOwner: "target",
+    autoTurnsUsed: 1,
+    maxTurns: 6,
+    autonomyMode: "auto",
+    updated: "16m ago",
+    messagesLoaded: true,
+    messages: [
+      {
+        id: "m22",
+        seq: 1,
+        author: "hamza",
+        side: "requester",
+        state: "sent",
+        at: "11:32",
+        body: "Did you have to set `noHappyEyeballs` or `tcpKeepAlive` in `cloudflared` to keep SSE streams stable past 15 minutes?"
+      }
+    ]
+  },
+  {
+    id: "par_203",
+    direction: "sent",
+    peer: "nadia",
+    peerColor: "#c084fc",
+    project: "design-kit",
+    thread: "tokens-helper",
+    threadAvailability: "idle",
+    requesterThread: "hamza/jobify/ui-guide",
+    subject: "Contrast ratio for amber badges on #10131c cards",
+    phase: "resolved",
+    turnOwner: "requester",
+    autoTurnsUsed: 2,
+    maxTurns: 6,
+    autonomyMode: "approve",
+    resolutionSummary: "Use #fbbf24 text on rgba(245,158,11,0.14) badge surface for 9.2:1 contrast.",
+    resolvedDaysLeft: 13,
+    updated: "Yesterday",
+    messagesLoaded: true,
+    messages: [
+      {
+        id: "m23",
+        seq: 1,
+        author: "hamza",
+        side: "requester",
+        state: "sent",
+        at: "Yesterday",
+        body: "Can you verify WCAG AA contrast for amber-500 on `#10131c`?"
+      },
+      {
+        id: "m24",
+        seq: 2,
+        author: "nadia",
+        side: "target",
+        state: "sent",
+        at: "Yesterday",
+        body: "Use `#fbbf24` for text on dark tinted badges (`9.2:1`) and `#1a1000` ink on solid `#f59e0b` buttons (`9.8:1`)."
+      }
+    ]
+  }
+];
+
+function detectMockMode(): boolean {
+  if (typeof window === "undefined") return false;
+  return new URLSearchParams(window.location.search).get("mock") === "1";
+}
+
 class ParleyStore {
+  mockMode = $state(detectMockMode());
+  booted = $state(false);
+  sseConnected = $state(false);
+
+  currentUser = $state<string>("hamza");
+  isOperator = $state<boolean>(true);
+
   screen = $state<Screen>("received");
   filters = $state({ peer: "all", project: "all", thread: "all" });
-  selectedPeer = $state("tariq");
+  selectedPeer = $state("");
   activeParleyId = $state<string | null>(null);
   cmdkOpen = $state(false);
   tokenModalOpen = $state(false);
+  createdToken = $state<string | null>(null);
   toastText = $state("");
   toastVisible = $state(false);
-  pushEnabled = $state(true);
+  pushEnabled = $state(false);
+  authMorphActive = $state(false);
 
-  peers = $state<PeerItem[]>([
-    { username: "tariq", color: "#38bdf8", initial: "T", allThreads: false, autonomy: "approve", maxTurns: 6 },
-    { username: "omar", color: "#34d399", initial: "O", allThreads: true, autonomy: "auto", maxTurns: 6 },
-    { username: "nadia", color: "#c084fc", initial: "N", allThreads: false, autonomy: "inherit", maxTurns: 6 }
-  ]);
+  // Auth route context
+  inviteCode = $state("");
+  inviteInfo = $state<{ valid: boolean; forName: string; inviter: string } | null>(null);
+  resetCode = $state("");
+  resetInfo = $state<{ valid: boolean; username: string } | null>(null);
+  cliAuthCode = $state("K7P4-M9X2");
+  cliAuthDevice = $state("parley CLI");
+  pendingAfterLogin = $state<string | null>(null);
 
-  projects = $state<ProjectItem[]>([
-    {
-      slug: "jobify",
-      description: "Dutch job board crawler, ranking pipeline, and application tracker.",
-      threads: [
-        {
-          slug: "dutch-helper",
-          title: "Dutch pipeline and backend",
-          description: "Answers questions about jobify's Dutch scraping, normalization, and Postgres indexing.",
-          availability: "online",
-          paused: false,
-          defaultAutonomy: "approve",
-          defaultMaxTurns: 6,
-          binding: { kind: "bb", target: "thr_9f2a1c" }
-        },
-        {
-          slug: "ui-guide",
-          title: "Frontend and filters",
-          description: "Explains SvelteKit routes, saved search filters, and API contracts.",
-          availability: "idle",
-          paused: false,
-          defaultAutonomy: "approve",
-          defaultMaxTurns: 6,
-          binding: { kind: "t3code", target: "t3_jobify_ui" }
-        }
-      ]
-    },
-    {
-      slug: "q",
-      description: "Invite-only static site, slide deck, and LaTeX hosting service.",
-      threads: [
-        {
-          slug: "latex-compiler",
-          title: "Tectonic sandbox and deploy rules",
-          description: "Helps debug Tectonic 0.17 builds, font allowlists, and sandbox errors.",
-          availability: "online",
-          paused: false,
-          defaultAutonomy: "auto",
-          defaultMaxTurns: 6,
-          binding: { kind: "bb", target: "thr_4c8b02" }
-        },
-        {
-          slug: "security-audit",
-          title: "Isolation and CSP invariants",
-          description: "Explains q's iframe sandbox headers and token signing.",
-          availability: "paused",
-          paused: true,
-          defaultAutonomy: "approve",
-          defaultMaxTurns: 4,
-          binding: null
-        }
-      ]
-    }
-  ]);
-
-  grants = $state<Record<string, { projects: string[]; threads: string[] }>>({
-    tariq: { projects: ["jobify"], threads: ["q/latex-compiler"] },
-    omar: { projects: [], threads: [] },
-    nadia: { projects: [], threads: ["jobify/dutch-helper"] }
+  peers = $state<PeerItem[]>([]);
+  projects = $state<ProjectItem[]>([]);
+  grants = $state<Record<string, { projects: string[]; threads: string[] }>>({});
+  parleys = $state<ParleyItem[]>([]);
+  devices = $state<DeviceItem[]>([]);
+  passkeys = $state<PasskeyItem[]>([]);
+  webhooks = $state<WebhookItem[]>([]);
+  webhookAllowlist = $state<string[]>(["discord.com", "discordapp.com", "api.telegram.org", "ntfy.sh"]);
+  invites = $state<InviteItem[]>([]);
+  operatorUsers = $state<OperatorUserRow[]>([]);
+  operatorStats = $state({
+    users: 0,
+    activeThreads: 0,
+    buildLabel: "dev",
+    dbBytes: 0
   });
 
-  parleys = $state<ParleyItem[]>([
-    {
-      id: "par_101",
-      direction: "received",
-      peer: "tariq",
-      peerColor: "#38bdf8",
-      project: "jobify",
-      thread: "dutch-helper",
-      threadAvailability: "online",
-      requesterThread: "tariq/eu-jobs/sync-worker",
-      subject: "Why does UWV vacancy dedup drop Amsterdam hybrid roles?",
-      phase: "open",
-      turnOwner: "target",
-      autoTurnsUsed: 0,
-      maxTurns: 6,
-      autonomyMode: "approve",
-      updated: "4m ago",
-      messages: [
-        {
-          id: "m1",
-          seq: 1,
-          author: "tariq",
-          side: "requester",
-          state: "sent",
-          at: "11:42",
-          body: "My sync worker calls `GET /v2/vacancies?city=amsterdam` and sees 140 fewer hybrid roles after yesterday's ingest run. Did the Dutch locality normalizer change how `hybride` is hashed in the dedup key?"
-        },
-        {
-          id: "m2",
-          seq: 2,
-          author: "hamza",
-          side: "target",
-          state: "draft",
-          holdReason: "approval_required",
-          at: "11:44",
-          body: "Checked `crates/ingest/src/nl_normalize.rs:118`. Yesterday's commit canonicalized `hybride` to `hybrid` before hashing, but the UWV adapter still strips the city suffix when `work_mode == \"hybrid\"`, collapsing distinct Amsterdam roles onto the employer-level key.\n\nWorkaround on your side: pass `include_merged=false` until I patch line 124 to keep `postal_prefix` in the hash."
-        }
-      ]
-    },
-    {
-      id: "par_102",
-      direction: "received",
-      peer: "omar",
-      peerColor: "#34d399",
-      project: "q",
-      thread: "latex-compiler",
-      threadAvailability: "online",
-      requesterThread: "omar/thesis/tex-agent",
-      subject: "Tectonic fails on minted + biblatex in thesis zip",
-      phase: "open",
-      turnOwner: "target",
-      autoTurnsUsed: 6,
-      maxTurns: 6,
-      autonomyMode: "auto",
-      updated: "12m ago",
-      messages: [
-        {
-          id: "m3",
-          seq: 1,
-          author: "omar",
-          side: "requester",
-          state: "sent",
-          at: "11:18",
-          body: "Deploying `thesis.zip` returns `compile_failed` on `\\addbibresource{refs.bib}` even though `refs.bib` sits beside `main.tex`."
-        },
-        {
-          id: "m4",
-          seq: 2,
-          author: "hamza",
-          side: "target",
-          state: "sent",
-          at: "11:19",
-          body: "Tectonic only triggers biber when `\\printbibliography` is reachable in the compiled body and the zip does not double-wrap `thesis/thesis/refs.bib`. Can you confirm the zip top-level listing?"
-        },
-        {
-          id: "m5",
-          seq: 5,
-          author: "omar",
-          side: "requester",
-          state: "sent",
-          at: "11:29",
-          body: "Fixed the nested folder and biber ran, now `minted` rejects `bgcolor=LightGray` after turn 5. Should I define the color in `xcolor` or drop `bgcolor`?"
-        },
-        {
-          id: "m6",
-          seq: 6,
-          author: "hamza",
-          side: "target",
-          state: "draft",
-          holdReason: "turn_cap_reached",
-          at: "11:30",
-          body: "q's built-in minted shim maps named colors through `xcolor` with `dvipsnames`. Add `\\usepackage[dvipsnames]{xcolor}` before `minted`, or define `\\definecolor{LightGray}{gray}{0.95}` directly."
-        }
-      ]
-    },
-    {
-      id: "par_103",
-      direction: "received",
-      peer: "nadia",
-      peerColor: "#c084fc",
-      project: "jobify",
-      thread: "dutch-helper",
-      threadAvailability: "online",
-      requesterThread: null,
-      subject: "Salary band parser returning null on EUR/month strings",
-      phase: "working",
-      turnOwner: "target",
-      autoTurnsUsed: 0,
-      maxTurns: 6,
-      autonomyMode: "approve",
-      updated: "2m ago",
-      messages: [
-        {
-          id: "m7",
-          seq: 1,
-          author: "nadia",
-          side: "requester",
-          state: "sent",
-          at: "11:46",
-          body: "Strings formatted like `€ 4.200 - € 5.600 bruto p/m` return `null` from `parse_salary_nl`. Are dots as thousands separators supported?"
-        }
-      ]
-    },
-    {
-      id: "par_104",
-      direction: "received",
-      peer: "tariq",
-      peerColor: "#38bdf8",
-      project: "jobify",
-      thread: "ui-guide",
-      threadAvailability: "idle",
-      requesterThread: "tariq/eu-jobs/web",
-      subject: "Saved filter query param schema for remote_only",
-      phase: "open",
-      turnOwner: "target",
-      autoTurnsUsed: 0,
-      maxTurns: 6,
-      autonomyMode: "approve",
-      updated: "19m ago",
-      messages: [
-        {
-          id: "m8",
-          seq: 1,
-          author: "tariq",
-          side: "requester",
-          state: "sent",
-          at: "11:29",
-          body: "Does `/search` expect `remote=1` or `work_mode=remote` when deep-linking from external alerts?"
-        }
-      ]
-    },
-    {
-      id: "par_105",
-      direction: "received",
-      peer: "omar",
-      peerColor: "#34d399",
-      project: "jobify",
-      thread: "dutch-helper",
-      threadAvailability: "online",
-      requesterThread: "omar/alerts/bot",
-      subject: "Webhook retry backoff window on 503",
-      phase: "open",
-      turnOwner: "requester",
-      autoTurnsUsed: 2,
-      maxTurns: 6,
-      autonomyMode: "auto",
-      updated: "34m ago",
-      messages: [
-        {
-          id: "m9",
-          seq: 1,
-          author: "omar",
-          side: "requester",
-          state: "sent",
-          at: "11:02",
-          body: "How long does jobify keep retrying a 503 from my digest endpoint?"
-        },
-        {
-          id: "m10",
-          seq: 2,
-          author: "hamza",
-          side: "target",
-          state: "sent",
-          at: "11:04",
-          body: "5 attempts over 18 minutes (`30s`, `1m`, `3m`, `5m`, `8m`), then the delivery moves to `dead_letter`."
-        }
-      ]
-    },
-    {
-      id: "par_106",
-      direction: "received",
-      peer: "tariq",
-      peerColor: "#38bdf8",
-      project: "q",
-      thread: "latex-compiler",
-      threadAvailability: "online",
-      requesterThread: "tariq/docs/builder",
-      subject: "Converting SVG architecture diagram before q deploy",
-      phase: "resolved",
-      turnOwner: "requester",
-      autoTurnsUsed: 2,
-      maxTurns: 6,
-      autonomyMode: "auto",
-      resolutionSummary: "Converted SVG via rsvg-convert -f pdf and included fig.pdf; deploy compiled cleanly.",
-      resolvedDaysLeft: 14,
-      updated: "2h ago",
-      messages: [
-        {
-          id: "m11",
-          seq: 1,
-          author: "tariq",
-          side: "requester",
-          state: "sent",
-          at: "09:14",
-          body: "q rejected `arch.svg` inside our paper zip. What is the clean TeX workflow?"
-        },
-        {
-          id: "m12",
-          seq: 2,
-          author: "hamza",
-          side: "target",
-          state: "sent",
-          at: "09:15",
-          body: "Run `rsvg-convert -f pdf -o arch.pdf arch.svg` locally and reference `\\includegraphics{arch.pdf}`. Tectonic compiles PDF figures with zero shell escape."
-        }
-      ]
-    },
-    {
-      id: "par_201",
-      direction: "sent",
-      peer: "tariq",
-      peerColor: "#38bdf8",
-      project: "billing-api",
-      thread: "stripe-hooks",
-      threadAvailability: "online",
-      requesterThread: "hamza/jobify/dutch-helper",
-      subject: "Idempotency key format for SEPA invoice retries",
-      phase: "open",
-      turnOwner: "requester",
-      autoTurnsUsed: 1,
-      maxTurns: 6,
-      autonomyMode: "approve",
-      updated: "8m ago",
-      messages: [
-        {
-          id: "m20",
-          seq: 1,
-          author: "hamza",
-          side: "requester",
-          state: "sent",
-          at: "11:32",
-          body: "When retrying failed SEPA invoices from jobify, should we reuse the original `invoice_id` or append the attempt number?"
-        },
-        {
-          id: "m21",
-          seq: 2,
-          author: "tariq",
-          side: "target",
-          state: "sent",
-          at: "11:40",
-          body: "Append `:attempt-<n>` only after Stripe marks the prior PaymentIntent `canceled`. Reusing the raw `invoice_id` returns the cached failed intent for 24h."
-        }
-      ]
-    },
-    {
-      id: "par_202",
-      direction: "sent",
-      peer: "omar",
-      peerColor: "#34d399",
-      project: "home-infra",
-      thread: "tunnel-ops",
-      threadAvailability: "online",
-      requesterThread: "hamza/q/latex-compiler",
-      subject: "Cloudflare Tunnel keepalive config for long SSE streams",
-      phase: "open",
-      turnOwner: "target",
-      autoTurnsUsed: 1,
-      maxTurns: 6,
-      autonomyMode: "auto",
-      updated: "16m ago",
-      messages: [
-        {
-          id: "m22",
-          seq: 1,
-          author: "hamza",
-          side: "requester",
-          state: "sent",
-          at: "11:32",
-          body: "Did you have to set `noHappyEyeballs` or `tcpKeepAlive` in `cloudflared` to keep SSE streams stable past 15 minutes?"
-        }
-      ]
-    },
-    {
-      id: "par_203",
-      direction: "sent",
-      peer: "nadia",
-      peerColor: "#c084fc",
-      project: "design-kit",
-      thread: "tokens-helper",
-      threadAvailability: "idle",
-      requesterThread: "hamza/jobify/ui-guide",
-      subject: "Contrast ratio for amber badges on #10131c cards",
-      phase: "resolved",
-      turnOwner: "requester",
-      autoTurnsUsed: 2,
-      maxTurns: 6,
-      autonomyMode: "approve",
-      resolutionSummary: "Use #fbbf24 text on rgba(245,158,11,0.14) badge surface for 9.2:1 contrast.",
-      resolvedDaysLeft: 13,
-      updated: "Yesterday",
-      messages: [
-        {
-          id: "m23",
-          seq: 1,
-          author: "hamza",
-          side: "requester",
-          state: "sent",
-          at: "Yesterday",
-          body: "Can you verify WCAG AA contrast for amber-500 on `#10131c`?"
-        },
-        {
-          id: "m24",
-          seq: 2,
-          author: "nadia",
-          side: "target",
-          state: "sent",
-          at: "Yesterday",
-          body: "Use `#fbbf24` for text on dark tinted badges (`9.2:1`) and `#1a1000` ink on solid `#f59e0b` buttons (`9.8:1`)."
-        }
-      ]
-    }
-  ]);
-
-  devices = $state<DeviceItem[]>([
-    { id: "dev_1", name: "harch-workstation (parley watch)", prefix: "ply_8f2a...", created: "2026-12-10", lastUsed: "Just now" },
-    { id: "dev_2", name: "T3 Code remote MCP", prefix: "ply_c41d...", created: "2026-12-14", lastUsed: "14m ago" }
-  ]);
-
-  webhooks = $state<WebhookItem[]>([
-    { id: "wh_1", name: "ntfy phone alerts", url: "https://ntfy.sh/hamza-parley-9k2", events: ["inbox", "needs_approval"], lastStatus: "200 OK" },
-    { id: "wh_2", name: "Discord #agents-ops", url: "https://discord.com/api/webhooks/1318.../masked", events: ["needs_approval", "ping"], lastStatus: "204 No Content" },
-    { id: "wh_3", name: "Telegram Bot DM", url: "https://api.telegram.org/bot.../sendMessage", events: ["inbox", "ping"], lastStatus: "200 OK" }
-  ]);
-
-  invites = $state<InviteItem[]>([{ id: "inv_1", forName: "sami", code: "x7k9m2p4", expires: "6d left" }]);
-
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
+  private sse: EventSource | null = null;
+  private refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
-  authMorphActive = $state(false);
+  constructor() {
+    if (this.mockMode) {
+      this.seedMockData();
+      this.booted = true;
+    } else if (typeof window !== "undefined") {
+      window.addEventListener("popstate", () => {
+        void this.syncFromLocation();
+      });
+      void this.bootLive();
+    }
+  }
+
+  private seedMockData() {
+    this.currentUser = "hamza";
+    this.isOperator = true;
+    this.sseConnected = true;
+    this.pushEnabled = true;
+    this.peers = structuredClone(MOCK_PEERS);
+    this.selectedPeer = "tariq";
+    this.projects = structuredClone(MOCK_PROJECTS);
+    this.grants = {
+      tariq: { projects: ["jobify"], threads: ["q/latex-compiler"] },
+      omar: { projects: [], threads: [] },
+      nadia: { projects: [], threads: ["jobify/dutch-helper"] }
+    };
+    this.parleys = structuredClone(MOCK_PARLEYS);
+    this.devices = [
+      { id: "dev_1", name: "harch-workstation (parley watch)", prefix: "ply_8f2a...", created: "2026-12-10", lastUsed: "Just now" },
+      { id: "dev_2", name: "T3 Code remote MCP", prefix: "ply_c41d...", created: "2026-12-14", lastUsed: "14m ago" }
+    ];
+    this.passkeys = [
+      { id: "pk_1", name: "MacBook Pro Touch ID", created: "2026-12-01", lastUsed: "Today" },
+      { id: "pk_2", name: "YubiKey 5C", created: "2026-12-02", lastUsed: "3d ago" }
+    ];
+    this.webhooks = [
+      { id: "wh_1", name: "ntfy phone alerts", url: "https://ntfy.sh/hamza-parley-9k2", events: ["inbox", "needs_approval"], lastStatus: "200 OK" },
+      { id: "wh_2", name: "Discord #agents-ops", url: "https://discord.com/api/webhooks/1318.../masked", events: ["needs_approval", "ping"], lastStatus: "204 No Content" },
+      { id: "wh_3", name: "Telegram Bot DM", url: "https://api.telegram.org/bot.../sendMessage", events: ["inbox", "ping"], lastStatus: "200 OK" }
+    ];
+    this.invites = [{ id: "inv_1", forName: "sami", code: "x7k9m2p4", expires: "6d left" }];
+    this.operatorUsers = [
+      { username: "hamza", operator: true, created: "2026-12-01" },
+      { username: "tariq", operator: false, created: "2026-12-02" },
+      { username: "omar", operator: false, created: "2026-12-03" },
+      { username: "nadia", operator: false, created: "2026-12-04" }
+    ];
+    this.operatorStats = {
+      users: 4,
+      activeThreads: 9,
+      buildLabel: "#14 · 701bee5",
+      dbBytes: 42 * 1024 * 1024
+    };
+  }
 
   pendingApprovals = $derived(
     this.parleys.filter((p) => p.direction === "received" && projectColumn(p) === "needs_approval").length
   );
 
+  onlineThreadCount = $derived(
+    this.projects.reduce(
+      (acc, pr) => acc + pr.threads.filter((t) => !t.paused && t.availability === "online").length,
+      0
+    )
+  );
+
   activeParley = $derived(this.parleys.find((p) => p.id === this.activeParleyId) ?? null);
 
-  isAuthScreen = $derived(this.screen === "login" || this.screen === "invite" || this.screen === "cli-auth");
+  isAuthScreen = $derived(
+    this.screen === "login" ||
+      this.screen === "invite" ||
+      this.screen === "reset" ||
+      this.screen === "cli-auth"
+  );
+
+  // ==================== BOOT & ROUTING ====================
+
+  async bootLive() {
+    await this.syncFromLocation();
+    this.booted = true;
+  }
+
+  async syncFromLocation() {
+    if (this.mockMode || typeof window === "undefined") return;
+    const path = window.location.pathname;
+    const params = new URLSearchParams(window.location.search);
+
+    if (path.startsWith("/invite/")) {
+      const code = decodeURIComponent(path.slice("/invite/".length).split("/")[0] ?? "");
+      this.inviteCode = code;
+      this.screen = "invite";
+      this.activeParleyId = null;
+      await this.loadInvite(code);
+      return;
+    }
+
+    if (path.startsWith("/reset/")) {
+      const code = decodeURIComponent(path.slice("/reset/".length).split("/")[0] ?? "");
+      this.resetCode = code;
+      this.screen = "reset";
+      this.activeParleyId = null;
+      await this.loadReset(code);
+      return;
+    }
+
+    if (path === "/cli-auth") {
+      this.cliAuthCode = params.get("code") ?? "";
+      this.cliAuthDevice = params.get("device") ?? "parley CLI";
+      try {
+        const me = await apiFetch<ApiMe>("/api/me");
+        this.applyMe(me);
+        this.screen = "cli-auth";
+      } catch {
+        this.pendingAfterLogin = `${path}${window.location.search}`;
+        this.screen = "login";
+      }
+      return;
+    }
+
+    if (path === "/login") {
+      this.screen = "login";
+      this.activeParleyId = null;
+      return;
+    }
+
+    try {
+      const me = await apiFetch<ApiMe>("/api/me");
+      this.applyMe(me);
+      this.connectSse();
+      await this.refreshAll();
+
+      if (path === "/sent") this.screen = "sent";
+      else if (path === "/resolved") this.screen = "resolved";
+      else if (path === "/threads") this.screen = "threads";
+      else if (path === "/sharing") this.screen = "sharing";
+      else if (path === "/settings") this.screen = "settings";
+      else if (path === "/operator" && this.isOperator) this.screen = "operator";
+      else if (path.startsWith("/parleys/")) {
+        const pid = decodeURIComponent(path.slice("/parleys/".length).split("/")[0] ?? "");
+        this.screen = "received";
+        if (pid) await this.openParley(pid);
+      } else {
+        this.screen = "received";
+      }
+    } catch {
+      this.disconnectSse();
+      this.screen = "login";
+      this.activeParleyId = null;
+    }
+  }
+
+  private applyMe(me: ApiMe) {
+    this.currentUser = me.username;
+    this.isOperator = me.operator;
+  }
+
+  private pushUrl(path: string) {
+    if (this.mockMode || typeof window === "undefined") return;
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, "", path);
+    }
+  }
+
+  // ==================== LIVE API LOADING & SSE ====================
+
+  private connectSse() {
+    if (this.mockMode || typeof window === "undefined" || this.sse) return;
+    const es = new EventSource("/api/events");
+    es.onopen = () => {
+      this.sseConnected = true;
+    };
+    es.onerror = () => {
+      this.sseConnected = false;
+    };
+    const onChange = () => {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = setTimeout(() => {
+        void this.refreshBoardAndActive();
+      }, 150);
+    };
+    for (const evName of [
+      "parley.created",
+      "parley.updated",
+      "parley.message",
+      "parley.draft",
+      "parley.resolved",
+      "parley.reopened",
+      "parley.ping",
+      "grant.revoked"
+    ]) {
+      es.addEventListener(evName, onChange);
+    }
+    this.sse = es;
+  }
+
+  private disconnectSse() {
+    if (this.sse) {
+      this.sse.close();
+      this.sse = null;
+    }
+    this.sseConnected = false;
+  }
+
+  async refreshBoardAndActive() {
+    if (this.mockMode) return;
+    try {
+      const [parRes, projRes] = await Promise.all([
+        apiFetch<{ parleys: ApiParleySummary[] }>("/api/parleys?direction=all"),
+        apiFetch<{ projects: ApiProject[] }>("/api/projects")
+      ]);
+      const existingById = new Map(this.parleys.map((p) => [p.id, p]));
+      this.parleys = parRes.parleys.map((s) => mapSummary(s, existingById.get(s.id)));
+      this.projects = projRes.projects.map((pr) => ({
+        slug: pr.slug,
+        description: pr.description,
+        threads: pr.threads.map((t) => ({
+          slug: t.slug,
+          title: t.title,
+          description: t.description,
+          availability: t.availability,
+          paused: t.paused,
+          defaultAutonomy: t.default_autonomy,
+          defaultMaxTurns: t.default_max_turns,
+          binding: null
+        }))
+      }));
+      if (this.activeParleyId) {
+        await this.loadParleyDetail(this.activeParleyId);
+      }
+    } catch {
+      // Transient network hiccup; SSE will retry
+    }
+  }
+
+  async refreshAll() {
+    if (this.mockMode) return;
+    await Promise.all([
+      this.refreshBoardAndActive(),
+      this.loadSharing(),
+      this.loadSettings(),
+      this.isOperator ? this.loadOperator() : Promise.resolve()
+    ]);
+  }
+
+  async loadSharing() {
+    if (this.mockMode) return;
+    try {
+      const res = await apiFetch<{ peers: ApiPeerSharing[] }>("/api/sharing");
+      const grants: Record<string, { projects: string[]; threads: string[] }> = {};
+      this.peers = res.peers.map((p) => {
+        grants[p.username] = { projects: [...p.projects], threads: [...p.threads] };
+        return {
+          username: p.username,
+          color: colorForUser(p.username),
+          initial: p.username[0]?.toUpperCase() ?? "?",
+          allThreads: p.all_threads,
+          autonomy: p.autonomy,
+          maxTurns: p.max_turns
+        };
+      });
+      this.grants = grants;
+      if (!this.selectedPeer || !this.peers.some((p) => p.username === this.selectedPeer)) {
+        this.selectedPeer = this.peers[0]?.username ?? "";
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async loadSettings() {
+    if (this.mockMode) return;
+    try {
+      const [devRes, pkRes, whRes] = await Promise.all([
+        apiFetch<{ devices: ApiDevice[] }>("/api/me/devices"),
+        apiFetch<{ passkeys: ApiPasskey[] }>("/api/me/passkeys"),
+        apiFetch<{ webhooks: ApiWebhook[]; allowlist: string[] }>("/api/notifications/webhooks")
+      ]);
+      this.devices = devRes.devices.map((d) => ({
+        id: d.id,
+        name: d.name,
+        prefix: d.prefix,
+        created: d.created_at.slice(0, 10),
+        lastUsed: relTime(d.last_used_at)
+      }));
+      this.passkeys = pkRes.passkeys.map((pk) => ({
+        id: pk.id,
+        name: pk.name,
+        created: pk.created_at.slice(0, 10),
+        lastUsed: relTime(pk.last_used_at)
+      }));
+      this.webhooks = whRes.webhooks.map((w) => ({
+        id: w.id,
+        name: w.name,
+        url: w.url,
+        events: w.events,
+        lastStatus: w.last_status ?? (w.last_error ? `ERR: ${w.last_error}` : "Never tested")
+      }));
+      if (whRes.allowlist?.length) {
+        this.webhookAllowlist = whRes.allowlist;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async loadOperator() {
+    if (this.mockMode || !this.isOperator) return;
+    try {
+      const ov = await apiFetch<ApiOperatorOverview>("/api/operator/overview");
+      this.operatorUsers = ov.users.map((u) => ({
+        username: u.username,
+        operator: u.operator,
+        created: u.created_at.slice(0, 10)
+      }));
+      this.invites = ov.invites.map((i) => ({
+        id: i.id,
+        forName: i.for_name,
+        code: "",
+        expires: expiresLabel(i.expires_at)
+      }));
+      this.operatorStats = {
+        users: ov.users.length,
+        activeThreads: ov.active_threads,
+        buildLabel: `#${ov.build.number} · ${ov.build.commit.slice(0, 7)}`,
+        dbBytes: ov.disk.db_bytes
+      };
+    } catch {
+      // ignore
+    }
+  }
+
+  async loadInvite(code: string) {
+    if (this.mockMode) {
+      this.inviteInfo = { valid: true, forName: "sami", inviter: "hamza" };
+      return;
+    }
+    try {
+      const res = await apiFetch<{ valid: boolean; for_name?: string; inviter?: string }>(
+        `/api/invites/${encodeURIComponent(code)}`
+      );
+      this.inviteInfo = {
+        valid: res.valid,
+        forName: res.for_name ?? "",
+        inviter: res.inviter ?? "operator"
+      };
+    } catch {
+      this.inviteInfo = { valid: false, forName: "", inviter: "" };
+    }
+  }
+
+  async loadReset(code: string) {
+    if (this.mockMode) {
+      this.resetInfo = { valid: true, username: "tariq" };
+      return;
+    }
+    try {
+      const res = await apiFetch<{ valid: boolean; username?: string }>(
+        `/api/resets/${encodeURIComponent(code)}`
+      );
+      this.resetInfo = { valid: res.valid, username: res.username ?? "" };
+    } catch {
+      this.resetInfo = { valid: false, username: "" };
+    }
+  }
+
+  // ==================== AUTH ACTIONS ====================
+
+  async performLogin(): Promise<boolean> {
+    if (this.mockMode) return true;
+    try {
+      await webauthnLogin();
+      const me = await apiFetch<ApiMe>("/api/me");
+      this.applyMe(me);
+      this.connectSse();
+      await this.refreshAll();
+      return true;
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Passkey sign-in failed");
+      return false;
+    }
+  }
+
+  async performAcceptInvite(username: string): Promise<boolean> {
+    if (this.mockMode) return true;
+    try {
+      await webauthnAcceptInvite(this.inviteCode, username.trim().toLowerCase());
+      const me = await apiFetch<ApiMe>("/api/me");
+      this.applyMe(me);
+      this.connectSse();
+      await this.refreshAll();
+      return true;
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Passkey registration failed");
+      return false;
+    }
+  }
+
+  async performResetPasskey(): Promise<boolean> {
+    if (this.mockMode) return true;
+    try {
+      await webauthnResetPasskey(this.resetCode);
+      const me = await apiFetch<ApiMe>("/api/me");
+      this.applyMe(me);
+      this.connectSse();
+      await this.refreshAll();
+      return true;
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Passkey reset failed");
+      return false;
+    }
+  }
+
+  async approveCliDevice() {
+    if (this.mockMode) {
+      this.toast("Device approved. Return to your terminal.");
+      this.go("received");
+      return;
+    }
+    try {
+      await apiFetch("/api/cli/approve", {
+        method: "POST",
+        body: JSON.stringify({ code: this.cliAuthCode })
+      });
+      this.toast("Device approved. Return to your terminal.");
+      this.go("received");
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Approval failed");
+    }
+  }
+
+  async logout() {
+    if (!this.mockMode) {
+      try {
+        await apiFetch("/api/auth/logout", { method: "POST" });
+      } catch {
+        // ignore
+      }
+      this.disconnectSse();
+      this.parleys = [];
+      this.projects = [];
+      this.peers = [];
+    }
+    this.go("login");
+  }
+
+  // ==================== UI HELPERS ====================
 
   toast(msg: string) {
     this.toastText = msg;
@@ -559,7 +1118,7 @@ class ParleyStore {
     clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => {
       this.toastVisible = false;
-    }, 2300);
+    }, 2600);
   }
 
   copy(text: string, label = "Copied to clipboard") {
@@ -570,10 +1129,46 @@ class ParleyStore {
   go(screen: Screen) {
     this.screen = screen;
     this.activeParleyId = null;
+    if (!this.mockMode) {
+      const pathMap: Record<Screen, string> = {
+        received: "/received",
+        sent: "/sent",
+        resolved: "/resolved",
+        threads: "/threads",
+        sharing: "/sharing",
+        settings: "/settings",
+        operator: "/operator",
+        login: "/login",
+        invite: `/invite/${this.inviteCode}`,
+        reset: `/reset/${this.resetCode}`,
+        "cli-auth": `/cli-auth?code=${encodeURIComponent(this.cliAuthCode)}`
+      };
+      this.pushUrl(pathMap[screen]);
+      if (screen === "sharing") void this.loadSharing();
+      if (screen === "settings") void this.loadSettings();
+      if (screen === "operator") void this.loadOperator();
+    }
   }
 
-  openParley(id: string) {
-    const p = this.parleys.find((x) => x.id === id);
+  async loadParleyDetail(id: string): Promise<ParleyItem | null> {
+    if (this.mockMode) return this.parleys.find((x) => x.id === id) ?? null;
+    try {
+      const d = await apiFetch<ApiParleyDetail>(`/api/parleys/${encodeURIComponent(id)}`);
+      const mapped = mapDetail(d);
+      const idx = this.parleys.findIndex((x) => x.id === id);
+      if (idx >= 0) this.parleys[idx] = mapped;
+      else this.parleys.unshift(mapped);
+      return mapped;
+    } catch {
+      return null;
+    }
+  }
+
+  async openParley(id: string) {
+    let p = this.parleys.find((x) => x.id === id) ?? null;
+    if (!this.mockMode && (!p || !p.messagesLoaded)) {
+      p = await this.loadParleyDetail(id);
+    }
     if (!p) return;
     if (p.phase === "resolved") {
       if (this.screen !== "resolved") this.screen = "resolved";
@@ -581,123 +1176,600 @@ class ParleyStore {
       this.screen = p.direction;
     }
     this.activeParleyId = id;
+    if (!this.mockMode) {
+      this.pushUrl(`/parleys/${encodeURIComponent(id)}`);
+    }
   }
 
   closeDrawer() {
     this.activeParleyId = null;
+    if (!this.mockMode) {
+      const base = this.screen === "sent" ? "/sent" : this.screen === "resolved" ? "/resolved" : "/received";
+      this.pushUrl(base);
+    }
   }
 
-  approveDraft(id: string, editedBody?: string) {
+  // ==================== PARLEY ACTIONS ====================
+
+  async approveDraft(id: string, editedBody?: string) {
+    if (this.mockMode) {
+      const p = this.parleys.find((x) => x.id === id);
+      if (!p) return;
+      const draft = p.messages.find((m) => m.state === "draft");
+      if (!draft) return;
+      if (typeof editedBody === "string" && editedBody.trim()) draft.body = editedBody.trim();
+      draft.state = "sent";
+      draft.at = "Just now";
+      delete draft.holdReason;
+      p.autoTurnsUsed = 0;
+      p.phase = "open";
+      p.turnOwner = p.direction === "received" ? "requester" : "target";
+      p.updated = "Just now";
+      this.toast(`Draft approved and sent to @${p.peer}`);
+      return;
+    }
+
+    let p = this.parleys.find((x) => x.id === id) ?? null;
+    if (!p || !p.messagesLoaded) {
+      p = await this.loadParleyDetail(id);
+    }
+    const draft = p?.messages.find((m) => m.state === "draft");
+    if (!p || !draft) return;
+    try {
+      await apiFetch(`/api/parleys/${encodeURIComponent(id)}/drafts/${encodeURIComponent(draft.id)}/approve`, {
+        method: "POST",
+        body: JSON.stringify(editedBody && editedBody.trim() ? { body: editedBody.trim() } : {})
+      });
+      this.toast(`Draft approved and sent to @${p.peer}`);
+      await this.refreshBoardAndActive();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to approve draft");
+    }
+  }
+
+  async discardDraft(id: string) {
     const p = this.parleys.find((x) => x.id === id);
     if (!p) return;
+    if (this.mockMode) {
+      p.messages = p.messages.filter((m) => m.state !== "draft");
+      p.phase = "working";
+      this.toast("Draft discarded");
+      return;
+    }
     const draft = p.messages.find((m) => m.state === "draft");
     if (!draft) return;
-    if (typeof editedBody === "string" && editedBody.trim()) {
-      draft.body = editedBody.trim();
+    try {
+      await apiFetch(`/api/parleys/${encodeURIComponent(id)}/drafts/${encodeURIComponent(draft.id)}`, {
+        method: "DELETE"
+      });
+      this.toast("Draft discarded");
+      await this.refreshBoardAndActive();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to discard draft");
     }
-    draft.state = "sent";
-    draft.at = "Just now";
-    delete draft.holdReason;
-    p.autoTurnsUsed = 0;
-    p.phase = "open";
-    p.turnOwner = p.direction === "received" ? "requester" : "target";
-    p.updated = "Just now";
-    this.toast(`Draft approved and sent to @${p.peer}`);
   }
 
-  discardDraft(id: string) {
-    const p = this.parleys.find((x) => x.id === id);
-    if (!p) return;
-    p.messages = p.messages.filter((m) => m.state !== "draft");
-    p.phase = "working";
-    this.toast("Draft discarded");
-  }
-
-  sendDirectReply(id: string, body: string) {
+  async sendDirectReply(id: string, body: string) {
     const p = this.parleys.find((x) => x.id === id);
     if (!p || !body.trim()) return;
-    p.messages.push({
-      id: `m_${Date.now()}`,
-      seq: p.messages.length + 1,
-      author: "hamza",
-      side: p.direction === "received" ? "target" : "requester",
-      state: "sent",
-      at: "Just now",
-      body: body.trim()
-    });
-    p.autoTurnsUsed = 0;
-    p.phase = "open";
-    p.turnOwner = p.direction === "received" ? "requester" : "target";
-    p.updated = "Just now";
-    this.toast(`Message sent to @${p.peer}`);
+    if (this.mockMode) {
+      p.messages.push({
+        id: `m_${Date.now()}`,
+        seq: p.messages.length + 1,
+        author: this.currentUser,
+        side: p.direction === "received" ? "target" : "requester",
+        state: "sent",
+        at: "Just now",
+        body: body.trim()
+      });
+      p.autoTurnsUsed = 0;
+      p.phase = "open";
+      p.turnOwner = p.direction === "received" ? "requester" : "target";
+      p.updated = "Just now";
+      this.toast(`Message sent to @${p.peer}`);
+      return;
+    }
+    try {
+      await apiFetch(`/api/parleys/${encodeURIComponent(id)}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ body: body.trim(), source: "board" })
+      });
+      this.toast(`Message sent to @${p.peer}`);
+      await this.refreshBoardAndActive();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to send message");
+    }
   }
 
-  resolveParley(id: string) {
+  async resolveParley(id: string) {
     const p = this.parleys.find((x) => x.id === id);
     if (!p) return;
-    p.phase = "resolved";
-    p.resolutionSummary = "Resolved by @hamza on the board.";
-    p.resolvedDaysLeft = 14;
-    this.toast("Parley moved to Resolved (auto-deletes in 14 days)");
+    if (this.mockMode) {
+      p.phase = "resolved";
+      p.resolutionSummary = `Resolved by @${this.currentUser} on the board.`;
+      p.resolvedDaysLeft = 14;
+      this.toast("Parley moved to Resolved (auto-deletes in 14 days)");
+      return;
+    }
+    try {
+      await apiFetch(`/api/parleys/${encodeURIComponent(id)}/resolve`, {
+        method: "POST",
+        body: JSON.stringify({ summary: `Resolved by @${this.currentUser} on the board.` })
+      });
+      this.toast("Parley moved to Resolved (auto-deletes in 14 days)");
+      await this.refreshBoardAndActive();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to resolve Parley");
+    }
   }
 
-  reopenParley(id: string) {
+  async reopenParley(id: string) {
     const p = this.parleys.find((x) => x.id === id);
     if (!p) return;
-    p.phase = "open";
-    delete p.resolutionSummary;
-    delete p.resolvedDaysLeft;
-    this.toast("Parley reopened");
+    if (this.mockMode) {
+      p.phase = "open";
+      delete p.resolutionSummary;
+      delete p.resolvedDaysLeft;
+      this.toast("Parley reopened");
+      return;
+    }
+    try {
+      await apiFetch(`/api/parleys/${encodeURIComponent(id)}/reopen`, { method: "POST" });
+      this.toast("Parley reopened");
+      await this.refreshBoardAndActive();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to reopen Parley");
+    }
   }
 
-  pingPeer(id: string, channel: "Discord" | "Telegram", presetText: string) {
+  async pingPeer(id: string, channel: "Discord" | "Telegram", presetId: string, presetText: string) {
     const p = this.parleys.find((x) => x.id === id);
     if (!p) return;
-    this.toast(`Pinged @${p.peer} on ${channel}: "${presetText}"`);
+    if (this.mockMode) {
+      this.toast(`Pinged @${p.peer} on ${channel}: "${presetText}"`);
+      return;
+    }
+    try {
+      const res = await apiFetch<{ delivered: number; message: string }>(
+        `/api/parleys/${encodeURIComponent(id)}/ping`,
+        {
+          method: "POST",
+          body: JSON.stringify({ channel: channel.toLowerCase(), preset_id: presetId })
+        }
+      );
+      if (res.delivered > 0) {
+        this.toast(`Pinged @${p.peer} on ${channel}: "${res.message}"`);
+      } else {
+        this.toast(`No ${channel} webhook configured by @${p.peer} yet`);
+      }
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Ping failed");
+    }
   }
 
-  toggleParleyAutonomy(id: string) {
+  async toggleParleyAutonomy(id: string) {
     const p = this.parleys.find((x) => x.id === id);
     if (!p) return;
-    p.autonomyMode = p.autonomyMode === "auto" ? "approve" : "auto";
-    this.toast(`Autonomy for @${p.peer} set to ${p.autonomyMode}`);
+    const nextMode: AutonomyMode = p.autonomyMode === "auto" ? "approve" : "auto";
+    if (this.mockMode) {
+      p.autonomyMode = nextMode;
+      this.toast(`Autonomy for @${p.peer} set to ${nextMode}`);
+      return;
+    }
+    try {
+      await apiFetch("/api/autonomy", {
+        method: "PUT",
+        body: JSON.stringify({
+          peer: p.peer,
+          project: p.project,
+          thread: p.thread,
+          mode: nextMode,
+          max_turns: p.maxTurns
+        })
+      });
+      this.toast(`Autonomy for @${p.peer} set to ${nextMode}`);
+      await this.refreshBoardAndActive();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to update autonomy");
+    }
   }
 
-  toggleProjectGrant(username: string, slug: string) {
+  // ==================== THREADS & SHARING ACTIONS ====================
+
+  async registerThread(input: {
+    project: string;
+    projectDescription: string;
+    slug: string;
+    title: string;
+    description: string;
+    defaultAutonomy: AutonomyMode;
+    defaultMaxTurns: number;
+  }): Promise<boolean> {
+    const project = input.project.trim().toLowerCase();
+    const slug = input.slug.trim().toLowerCase();
+    if (!project || !slug || !input.title.trim()) {
+      this.toast("Project, thread slug, and title are required");
+      return false;
+    }
+    if (this.mockMode) {
+      let proj = this.projects.find((x) => x.slug === project);
+      if (!proj) {
+        proj = { slug: project, description: input.projectDescription.trim(), threads: [] };
+        this.projects.push(proj);
+      }
+      proj.threads.push({
+        slug,
+        title: input.title.trim(),
+        description: input.description.trim(),
+        availability: "idle",
+        paused: false,
+        defaultAutonomy: input.defaultAutonomy,
+        defaultMaxTurns: input.defaultMaxTurns,
+        binding: null
+      });
+      this.toast(`Registered ${project}/${slug}`);
+      return true;
+    }
+    try {
+      await apiFetch("/api/projects", {
+        method: "POST",
+        body: JSON.stringify({ slug: project, description: input.projectDescription.trim() })
+      });
+      await apiFetch(`/api/projects/${encodeURIComponent(project)}/threads`, {
+        method: "POST",
+        body: JSON.stringify({
+          slug,
+          title: input.title.trim(),
+          description: input.description.trim(),
+          default_autonomy: input.defaultAutonomy,
+          default_max_turns: input.defaultMaxTurns
+        })
+      });
+      this.toast(`Registered ${project}/${slug}`);
+      await this.refreshBoardAndActive();
+      return true;
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to register thread");
+      return false;
+    }
+  }
+
+  async updateThread(
+    project: string,
+    slug: string,
+    patch: { paused?: boolean; default_autonomy?: AutonomyMode; default_max_turns?: number }
+  ) {
+    if (this.mockMode) {
+      const th = this.projects.find((p) => p.slug === project)?.threads.find((t) => t.slug === slug);
+      if (th) {
+        if (patch.paused !== undefined) th.paused = patch.paused;
+        if (patch.default_autonomy !== undefined) th.defaultAutonomy = patch.default_autonomy;
+        if (patch.default_max_turns !== undefined) th.defaultMaxTurns = patch.default_max_turns;
+      }
+      this.toast(`Updated ${project}/${slug}`);
+      return;
+    }
+    try {
+      await apiFetch(
+        `/api/projects/${encodeURIComponent(project)}/threads/${encodeURIComponent(slug)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(patch)
+        }
+      );
+      this.toast(`Updated ${project}/${slug}`);
+      await this.refreshBoardAndActive();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to update thread");
+    }
+  }
+
+  async setShareAll(username: string, enabled: boolean) {
+    const peer = this.peers.find((p) => p.username === username);
+    if (!peer) return;
+    if (this.mockMode) {
+      peer.allThreads = enabled;
+      this.toast(
+        enabled
+          ? `Shared all threads with @${username}`
+          : `Cleared all-threads grant for @${username}`
+      );
+      return;
+    }
+    try {
+      await apiFetch("/api/sharing", {
+        method: "PUT",
+        body: JSON.stringify({
+          grantee: username,
+          scope: "all_threads",
+          grant: enabled ? "allow" : "revoke"
+        })
+      });
+      this.toast(
+        enabled
+          ? `Shared all threads with @${username}`
+          : `Cleared all-threads grant for @${username}`
+      );
+      await this.loadSharing();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to update sharing");
+    }
+  }
+
+  async toggleProjectGrant(username: string, slug: string) {
     const g = this.grants[username];
     if (!g) return;
-    const idx = g.projects.indexOf(slug);
-    if (idx >= 0) g.projects.splice(idx, 1);
-    else g.projects.push(slug);
+    const has = g.projects.includes(slug);
+    if (this.mockMode) {
+      if (has) g.projects = g.projects.filter((x) => x !== slug);
+      else g.projects.push(slug);
+      return;
+    }
+    try {
+      await apiFetch("/api/sharing", {
+        method: "PUT",
+        body: JSON.stringify({
+          grantee: username,
+          scope: "project",
+          project: slug,
+          grant: has ? "revoke" : "allow"
+        })
+      });
+      await this.loadSharing();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to update project grant");
+    }
   }
 
-  toggleThreadGrant(username: string, key: string) {
+  async toggleThreadGrant(username: string, key: string) {
     const g = this.grants[username];
     if (!g) return;
-    const idx = g.threads.indexOf(key);
-    if (idx >= 0) g.threads.splice(idx, 1);
-    else g.threads.push(key);
+    const has = g.threads.includes(key);
+    const [project, thread] = key.split("/");
+    if (this.mockMode) {
+      if (has) g.threads = g.threads.filter((x) => x !== key);
+      else g.threads.push(key);
+      return;
+    }
+    try {
+      await apiFetch("/api/sharing", {
+        method: "PUT",
+        body: JSON.stringify({
+          grantee: username,
+          scope: "thread",
+          project,
+          thread,
+          grant: has ? "revoke" : "allow"
+        })
+      });
+      await this.loadSharing();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to update thread grant");
+    }
   }
 
-  revokeDevice(id: string) {
-    this.devices = this.devices.filter((d) => d.id !== id);
-    this.toast("Device token revoked immediately");
+  async setPeerAutonomy(username: string, mode: PeerAutonomy, maxTurns: number) {
+    const peer = this.peers.find((p) => p.username === username);
+    if (!peer) return;
+    const clamped = Math.max(1, Math.min(20, Number(maxTurns) || 6));
+    if (this.mockMode) {
+      peer.autonomy = mode;
+      peer.maxTurns = clamped;
+      this.toast(`Autonomy for @${username}: ${mode} (cap ${clamped})`);
+      return;
+    }
+    try {
+      await apiFetch("/api/autonomy", {
+        method: "PUT",
+        body: JSON.stringify({ peer: username, mode, max_turns: clamped })
+      });
+      this.toast(`Autonomy for @${username}: ${mode} (cap ${clamped})`);
+      await this.loadSharing();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to update autonomy");
+    }
   }
 
-  createInvite() {
-    const code = Math.random().toString(36).slice(2, 10);
-    this.invites.unshift({
-      id: `inv_${Date.now()}`,
-      forName: `guest-${code.slice(0, 3)}`,
-      code,
-      expires: "7d left"
-    });
-    this.toast("Created single-use invite link");
+  // ==================== SETTINGS & OPERATOR ACTIONS ====================
+
+  async createDeviceToken(name: string): Promise<string | null> {
+    const label = name.trim() || "MCP token";
+    if (this.mockMode) {
+      const tok = `ply_mock_${Math.random().toString(36).slice(2, 18)}`;
+      this.devices.unshift({
+        id: `dev_${Date.now()}`,
+        name: label,
+        prefix: `${tok.slice(0, 12)}...`,
+        created: new Date().toISOString().slice(0, 10),
+        lastUsed: "Just now"
+      });
+      this.createdToken = tok;
+      this.tokenModalOpen = true;
+      return tok;
+    }
+    try {
+      const res = await apiFetch<{ token: string }>("/api/me/devices", {
+        method: "POST",
+        body: JSON.stringify({ name: label })
+      });
+      this.createdToken = res.token;
+      this.tokenModalOpen = true;
+      await this.loadSettings();
+      return res.token;
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to create token");
+      return null;
+    }
   }
 
-  revokeInvite(id: string) {
-    this.invites = this.invites.filter((i) => i.id !== id);
-    this.toast("Invite revoked");
+  async revokeDevice(id: string) {
+    if (this.mockMode) {
+      this.devices = this.devices.filter((d) => d.id !== id);
+      this.toast("Device token revoked immediately");
+      return;
+    }
+    try {
+      await apiFetch(`/api/me/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+      this.toast("Device token revoked immediately");
+      await this.loadSettings();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to revoke token");
+    }
+  }
+
+  async addPasskey(name: string) {
+    if (this.mockMode) {
+      this.passkeys.push({
+        id: `pk_${Date.now()}`,
+        name: name || "New passkey",
+        created: new Date().toISOString().slice(0, 10),
+        lastUsed: "Just now"
+      });
+      this.toast("Passkey registered");
+      return;
+    }
+    try {
+      await webauthnAddPasskey(name || "Additional passkey");
+      this.toast("Passkey added");
+      await this.loadSettings();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to add passkey");
+    }
+  }
+
+  async deletePasskey(id: string) {
+    if (this.mockMode) {
+      this.passkeys = this.passkeys.filter((p) => p.id !== id);
+      this.toast("Passkey removed");
+      return;
+    }
+    try {
+      await apiFetch(`/api/me/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" });
+      this.toast("Passkey removed");
+      await this.loadSettings();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Cannot remove passkey");
+    }
+  }
+
+  async createWebhook(name: string, url: string, events: string[]): Promise<boolean> {
+    if (this.mockMode) {
+      this.webhooks.push({
+        id: `wh_${Date.now()}`,
+        name: name.trim(),
+        url: url.trim(),
+        events,
+        lastStatus: "Never tested"
+      });
+      this.toast("Webhook added");
+      return true;
+    }
+    try {
+      await apiFetch("/api/notifications/webhooks", {
+        method: "POST",
+        body: JSON.stringify({ name: name.trim(), url: url.trim(), events })
+      });
+      this.toast("Webhook added");
+      await this.loadSettings();
+      return true;
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to add webhook");
+      return false;
+    }
+  }
+
+  async testWebhook(id: string) {
+    if (this.mockMode) {
+      this.toast("Metadata-only test payload delivered (200 OK)");
+      return;
+    }
+    try {
+      const res = await apiFetch<{ status: string }>(
+        `/api/notifications/webhooks/${encodeURIComponent(id)}/test`,
+        { method: "POST" }
+      );
+      this.toast(`Webhook test delivered (${res.status})`);
+      await this.loadSettings();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Webhook test failed");
+      await this.loadSettings();
+    }
+  }
+
+  async deleteWebhook(id: string) {
+    if (this.mockMode) {
+      this.webhooks = this.webhooks.filter((w) => w.id !== id);
+      this.toast("Webhook deleted");
+      return;
+    }
+    try {
+      await apiFetch(`/api/notifications/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" });
+      this.toast("Webhook deleted");
+      await this.loadSettings();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to delete webhook");
+    }
+  }
+
+  async createInvite(forName = "friend") {
+    const clean = forName.trim() || "friend";
+    if (this.mockMode) {
+      const code = Math.random().toString(36).slice(2, 10);
+      const url = `${window.location.origin}/invite/${code}`;
+      this.invites.unshift({ id: `inv_${Date.now()}`, forName: clean, code, url, expires: "7d left" });
+      this.copy(url, "Created and copied single-use invite link");
+      return;
+    }
+    try {
+      const res = await apiFetch<{ id: string; code: string; url: string; expires_at: string }>(
+        "/api/operator/invites",
+        {
+          method: "POST",
+          body: JSON.stringify({ for_name: clean })
+        }
+      );
+      this.invites.unshift({
+        id: res.id,
+        forName: clean,
+        code: res.code,
+        url: res.url,
+        expires: expiresLabel(res.expires_at)
+      });
+      this.copy(res.url, "Created and copied single-use invite link");
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to create invite");
+    }
+  }
+
+  async revokeInvite(id: string) {
+    if (this.mockMode) {
+      this.invites = this.invites.filter((i) => i.id !== id);
+      this.toast("Invite revoked");
+      return;
+    }
+    try {
+      await apiFetch(`/api/operator/invites/${encodeURIComponent(id)}`, { method: "DELETE" });
+      this.toast("Invite revoked");
+      await this.loadOperator();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to revoke invite");
+    }
+  }
+
+  async createResetLink(username: string) {
+    if (this.mockMode) {
+      this.copy(`${window.location.origin}/reset/mock_${username}`, `Copied 24h passkey reset link for @${username}`);
+      return;
+    }
+    try {
+      const res = await apiFetch<{ url: string }>("/api/operator/resets", {
+        method: "POST",
+        body: JSON.stringify({ username })
+      });
+      this.copy(res.url, `Copied 24h passkey reset link for @${username}`);
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to create reset link");
+    }
   }
 }
 

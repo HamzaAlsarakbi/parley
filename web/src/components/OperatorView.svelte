@@ -1,6 +1,21 @@
 <script lang="ts">
   import { fly } from "svelte/transition";
   import { store } from "../lib/mockStore.svelte";
+
+  let inviteFor = $state("");
+
+  function formatBytes(b: number): string {
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  async function onCreateInvite(e: Event) {
+    e.preventDefault();
+    await store.createInvite(inviteFor || "friend");
+    inviteFor = "";
+  }
 </script>
 
 <div class="scroll-page" in:fly={{ y: 6, duration: 180 }}>
@@ -10,25 +25,28 @@
         <div class="eyebrow">Instance operations</div>
         <h1>Operator</h1>
       </div>
-      <button class="btn seal" onclick={() => store.createInvite()}>Create invite</button>
+      <form class="inv-form" onsubmit={onCreateInvite}>
+        <input class="field" style="width:180px;height:36px" bind:value={inviteFor} placeholder="Friend name (e.g. sami)" />
+        <button type="submit" class="btn seal">Create invite</button>
+      </form>
     </div>
 
     <div class="stats-grid">
       <div class="stat">
         <div class="rail-label">Users</div>
-        <div class="v num">4</div>
+        <div class="v num">{store.operatorStats.users}</div>
       </div>
       <div class="stat">
         <div class="rail-label">Registered threads</div>
-        <div class="v num">9</div>
+        <div class="v num">{store.operatorStats.activeThreads}</div>
       </div>
       <div class="stat">
         <div class="rail-label">Build</div>
-        <div class="v mono" style="font-size:18px">#14 · 701bee5</div>
+        <div class="v mono" style="font-size:18px">{store.operatorStats.buildLabel}</div>
       </div>
       <div class="stat">
-        <div class="rail-label">Data volume</div>
-        <div class="v num" style="font-size:18px;margin-bottom:8px">42 MB / 40 GB</div>
+        <div class="rail-label">SQLite database</div>
+        <div class="v num" style="font-size:18px;margin-bottom:8px">{formatBytes(store.operatorStats.dbBytes)}</div>
         <div class="meter"><i style="width:4%"></i></div>
       </div>
     </div>
@@ -40,20 +58,26 @@
           <tr><th>For</th><th>Invite link</th><th>Expires</th><th></th></tr>
         </thead>
         <tbody>
-          {#each store.invites as inv (inv.id)}
-            {@const url = `https://parley.hamzaalsarakbi.com/invite/${inv.code}`}
-            <tr>
-              <td>{inv.forName}</td>
-              <td class="mono" style="color:var(--silver)">{url}</td>
-              <td class="mono" style="color:var(--ash)">{inv.expires}</td>
-              <td style="text-align:right">
-                <div style="display:flex;gap:6px;justify-content:flex-end">
-                  <button class="btn xs" onclick={() => store.copy(url)}>Copy</button>
-                  <button class="btn xs danger" onclick={() => store.revokeInvite(inv.id)}>Revoke</button>
-                </div>
-              </td>
-            </tr>
-          {/each}
+          {#if store.invites.length === 0}
+            <tr><td colspan="4" style="color:var(--ash)">No pending invites.</td></tr>
+          {:else}
+            {#each store.invites as inv (inv.id)}
+              {@const url = inv.url || (inv.code ? `${window.location.origin}/invite/${inv.code}` : "Shown once at creation")}
+              <tr>
+                <td>{inv.forName}</td>
+                <td class="mono" style="color:var(--silver)">{url}</td>
+                <td class="mono" style="color:var(--ash)">{inv.expires}</td>
+                <td style="text-align:right">
+                  <div style="display:flex;gap:6px;justify-content:flex-end">
+                    {#if inv.url || inv.code}
+                      <button class="btn xs" onclick={() => store.copy(url)}>Copy</button>
+                    {/if}
+                    <button class="btn xs danger" onclick={() => store.revokeInvite(inv.id)}>Revoke</button>
+                  </div>
+                </td>
+              </tr>
+            {/each}
+          {/if}
         </tbody>
       </table>
     </section>
@@ -62,26 +86,26 @@
       <div class="panel-head"><h2>Users</h2></div>
       <table class="tbl">
         <thead>
-          <tr><th>Username</th><th>Role</th><th>Threads</th><th>Last active</th><th></th></tr>
+          <tr><th>Username</th><th>Role</th><th>Joined</th><th></th></tr>
         </thead>
         <tbody>
-          <tr>
-            <td class="mono">hamza</td>
-            <td><span class="badge seal">Operator</span></td>
-            <td class="num">4</td>
-            <td class="mono">Just now</td>
-            <td></td>
-          </tr>
-          {#each ["tariq", "omar", "nadia"] as user}
+          {#each store.operatorUsers as user (user.username)}
             <tr>
-              <td class="mono">{user}</td>
-              <td>User</td>
-              <td class="num">2</td>
-              <td class="mono">Today</td>
+              <td class="mono">{user.username}</td>
+              <td>
+                {#if user.operator}
+                  <span class="badge seal">Operator</span>
+                {:else}
+                  User
+                {/if}
+              </td>
+              <td class="mono">{user.created}</td>
               <td style="text-align:right">
-                <button class="btn xs" onclick={() => store.toast(`Copied 24h passkey reset link for @${user}`)}>
-                  Reset passkey
-                </button>
+                {#if user.username !== store.currentUser}
+                  <button class="btn xs" onclick={() => store.createResetLink(user.username)}>
+                    Reset passkey
+                  </button>
+                {/if}
               </td>
             </tr>
           {/each}
@@ -96,6 +120,11 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+  }
+  .inv-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   .stats-grid {
     display: grid;

@@ -20,33 +20,89 @@
     void store.screen;
     clearTimers();
     phase = "idle";
+    if (!store.mockMode && store.inviteInfo?.forName) {
+      inviteName = store.inviteInfo.forName.toLowerCase().replace(/[^a-z0-9-]/g, "");
+    }
     return () => clearTimers();
   });
 
+  function finishDestination() {
+    const pending = store.pendingAfterLogin;
+    if (pending && pending.startsWith("/cli-auth")) {
+      store.pendingAfterLogin = null;
+      store.go("cli-auth");
+    } else {
+      store.go("received");
+    }
+  }
+
   // Login: clean 3-dot passkey auth -> direct morph into dashboard (no rocket or shake)
-  function loginIntoDashboard() {
+  async function loginIntoDashboard() {
     if (phase !== "idle") return;
     phase = "dots";
+    if (store.mockMode) {
+      timers.push(
+        setTimeout(() => {
+          phase = "morph";
+          store.authMorphActive = true;
+        }, 520)
+      );
+      timers.push(
+        setTimeout(() => {
+          finishDestination();
+          setTimeout(() => {
+            store.authMorphActive = false;
+          }, 400);
+        }, 920)
+      );
+      return;
+    }
+
+    const ok = await store.performLogin();
+    if (!ok) {
+      phase = "idle";
+      return;
+    }
+    phase = "morph";
+    store.authMorphActive = true;
     timers.push(
       setTimeout(() => {
-        phase = "morph";
-        store.authMorphActive = true;
-      }, 520)
-    );
-    timers.push(
-      setTimeout(() => {
-        store.go("received");
+        finishDestination();
         setTimeout(() => {
           store.authMorphActive = false;
         }, 400);
-      }, 920)
+      }, 420)
     );
   }
 
   // Signup (Accept Invite): 3 dots -> rocket + card shake -> blast-off morph into dashboard
-  function signupIntoDashboard() {
+  async function signupIntoDashboard() {
     if (phase !== "idle") return;
     phase = "dots";
+    if (!store.mockMode) {
+      const ok = await store.performAcceptInvite(inviteName);
+      if (!ok) {
+        phase = "idle";
+        return;
+      }
+      phase = "ignite";
+      timers.push(
+        setTimeout(() => {
+          phase = "morph";
+          store.authMorphActive = true;
+        }, 720)
+      );
+      timers.push(
+        setTimeout(() => {
+          finishDestination();
+          setTimeout(() => {
+            store.authMorphActive = false;
+          }, 420);
+        }, 1160)
+      );
+      return;
+    }
+
     timers.push(
       setTimeout(() => {
         phase = "ignite";
@@ -60,11 +116,31 @@
     );
     timers.push(
       setTimeout(() => {
-        store.go("received");
+        finishDestination();
         setTimeout(() => {
           store.authMorphActive = false;
         }, 420);
       }, 1780)
+    );
+  }
+
+  async function resetIntoDashboard() {
+    if (phase !== "idle") return;
+    phase = "dots";
+    const ok = await store.performResetPasskey();
+    if (!ok) {
+      phase = "idle";
+      return;
+    }
+    phase = "morph";
+    store.authMorphActive = true;
+    timers.push(
+      setTimeout(() => {
+        finishDestination();
+        setTimeout(() => {
+          store.authMorphActive = false;
+        }, 400);
+      }, 420)
     );
   }
 </script>
@@ -104,69 +180,98 @@
         <ParleyLogo size={44} flying={phase !== "idle"} />
         <div>
           <h1>Accept invite</h1>
-          <div class="mono sub-host">Invited by @hamza</div>
+          <div class="mono sub-host">
+            Invited by @{store.inviteInfo?.inviter || "hamza"}
+          </div>
         </div>
       </div>
 
-      <div>
-        <div class="rail-label" style="margin-bottom:6px">Choose username</div>
-        <input
-          class="field mono"
+      {#if !store.mockMode && store.inviteInfo && !store.inviteInfo.valid}
+        <div class="sub-host">This invite link is invalid, already used, or expired.</div>
+      {:else}
+        <div>
+          <div class="rail-label" style="margin-bottom:6px">Choose username</div>
+          <input
+            class="field mono"
+            disabled={phase !== "idle"}
+            bind:value={inviteName}
+            placeholder="lowercase letters, digits, dashes"
+          />
+        </div>
+
+        <button
+          class="btn seal auth-btn"
           disabled={phase !== "idle"}
-          bind:value={inviteName}
-          placeholder="lowercase letters, digits, dashes"
-        />
+          onclick={signupIntoDashboard}
+        >
+          {#if phase === "dots"}
+            <span class="dots" aria-label="Creating passkey"><i></i><i></i><i></i></span>
+          {:else if phase === "ignite"}
+            <span>Launching workspace</span>
+          {:else if phase === "morph"}
+            <span>Entering board</span>
+          {:else}
+            <span>Create passkey and join</span>
+          {/if}
+        </button>
+
+        {#if phase === "ignite" || phase === "morph"}
+          <div class="rocket-bay" class:blast={phase === "morph"} in:fly={{ y: 12, duration: 180 }}>
+            <svg class="rocket-svg" viewBox="0 0 64 64" aria-hidden="true">
+              <path class="flame-outer" d="M32 45 C26 51 28 59 32 63 C36 59 38 51 32 45 Z" fill="#f59e0b" />
+              <path class="flame-inner" d="M32 46 C29 50 30 55 32 58 C34 55 35 50 32 46 Z" fill="#fef08a" />
+              <path d="M23 36 L16 44 L24 43 Z" fill="#cbd5e1" />
+              <path d="M41 36 L48 44 L40 43 Z" fill="#cbd5e1" />
+              <path d="M32 8 C25 16 23 27 24 42 L40 42 C41 27 39 16 32 8 Z" fill="#f4f6fa" />
+              <circle cx="32" cy="25" r="4.5" fill="#090b10" stroke="#f59e0b" stroke-width="2" />
+              <rect x="27" y="42" width="10" height="3.5" rx="1.5" fill="#94a3b8" />
+            </svg>
+          </div>
+        {/if}
+      {/if}
+    {:else if store.screen === "reset"}
+      <div class="auth-brand brand">
+        <ParleyLogo size={44} flying={phase !== "idle"} />
+        <div>
+          <h1>Reset passkey</h1>
+          <div class="mono sub-host">@{store.resetInfo?.username || "account"}</div>
+        </div>
       </div>
 
-      <button
-        class="btn seal auth-btn"
-        disabled={phase !== "idle"}
-        onclick={signupIntoDashboard}
-      >
-        {#if phase === "dots"}
-          <span class="dots" aria-label="Creating passkey"><i></i><i></i><i></i></span>
-        {:else if phase === "ignite"}
-          <span>Launching workspace</span>
-        {:else if phase === "morph"}
-          <span>Entering board</span>
-        {:else}
-          <span>Create passkey and join</span>
-        {/if}
-      </button>
-
-      {#if phase === "ignite" || phase === "morph"}
-        <div class="rocket-bay" class:blast={phase === "morph"} in:fly={{ y: 12, duration: 180 }}>
-          <svg class="rocket-svg" viewBox="0 0 64 64" aria-hidden="true">
-            <path class="flame-outer" d="M32 45 C26 51 28 59 32 63 C36 59 38 51 32 45 Z" fill="#f59e0b" />
-            <path class="flame-inner" d="M32 46 C29 50 30 55 32 58 C34 55 35 50 32 46 Z" fill="#fef08a" />
-            <path d="M23 36 L16 44 L24 43 Z" fill="#cbd5e1" />
-            <path d="M41 36 L48 44 L40 43 Z" fill="#cbd5e1" />
-            <path d="M32 8 C25 16 23 27 24 42 L40 42 C41 27 39 16 32 8 Z" fill="#f4f6fa" />
-            <circle cx="32" cy="25" r="4.5" fill="#090b10" stroke="#f59e0b" stroke-width="2" />
-            <rect x="27" y="42" width="10" height="3.5" rx="1.5" fill="#94a3b8" />
-          </svg>
-        </div>
+      {#if !store.mockMode && store.resetInfo && !store.resetInfo.valid}
+        <div class="sub-host">This reset link is invalid, already used, or expired.</div>
+      {:else}
+        <button
+          class="btn seal auth-btn"
+          disabled={phase !== "idle"}
+          onclick={resetIntoDashboard}
+        >
+          {#if phase === "dots"}
+            <span class="dots" aria-label="Registering passkey"><i></i><i></i><i></i></span>
+          {:else if phase === "morph"}
+            <span>Entering board</span>
+          {:else}
+            <span>Register replacement passkey</span>
+          {/if}
+        </button>
       {/if}
     {:else}
       <div class="auth-brand brand">
         <ParleyLogo size={44} flying={phase !== "idle"} />
         <div>
           <h1>Approve CLI device</h1>
-          <div class="mono sub-host">parley on hamza-arch</div>
+          <div class="mono sub-host">{store.cliAuthDevice}</div>
         </div>
       </div>
 
-      <div class="code-pill">K7P4-M9X2</div>
+      <div class="code-pill">{store.cliAuthCode || "----"}</div>
 
       <div style="display:flex;gap:10px">
         <button class="btn" style="flex:1;height:40px" onclick={() => store.go("received")}>Cancel</button>
         <button
           class="btn seal"
           style="flex:1;height:40px"
-          onclick={() => {
-            store.toast("Device approved. Return to your terminal.");
-            store.go("received");
-          }}
+          onclick={() => store.approveCliDevice()}
         >
           Allow device
         </button>

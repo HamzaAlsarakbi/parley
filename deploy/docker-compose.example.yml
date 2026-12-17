@@ -1,0 +1,42 @@
+services:
+  parley:
+    image: ghcr.io/hamzaalsarakbi/parley:main
+    container_name: parley
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      PARLEY_PUBLIC_URL: https://parley.hamzaalsarakbi.com
+      PARLEY_DATA_DIR: /var/lib/parley
+      PARLEY_LISTEN: 0.0.0.0:8080
+      PARLEY_CLIENT_IP_HEADER: CF-Connecting-IP
+      PARLEY_WEBHOOK_ALLOWLIST: discord.com,discordapp.com,api.telegram.org,ntfy.sh
+      PARLEY_VAPID_SUBJECT: https://parley.hamzaalsarakbi.com
+    volumes:
+      - parley_data:/var/lib/parley
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+
+  parley_cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: parley_cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${PARLEY_TUNNEL_TOKEN:?set PARLEY_TUNNEL_TOKEN}
+    depends_on:
+      - parley
+
+  parley_watchtower:
+    image: containrrr/watchtower:latest
+    container_name: parley_watchtower
+    restart: unless-stopped
+    command: --interval 300 --cleanup --label-enable
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+volumes:
+  parley_data:

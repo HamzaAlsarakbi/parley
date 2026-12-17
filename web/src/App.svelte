@@ -27,33 +27,37 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-{#if !store.isAuthScreen}
-  <div class="chrome-enter" in:fly={{ y: -18, duration: 280, easing: cubicOut }}>
-    <TopBar />
-  </div>
-{/if}
-
-<main class="main-slot" class:morph-in={store.authMorphActive && !store.isAuthScreen}>
-  {#if store.screen === "received" || store.screen === "sent" || store.screen === "resolved"}
-    <div class="board-enter" in:scale={{ start: 0.965, duration: 300, easing: cubicOut }}>
-      <KanbanBoard />
+{#if store.booted}
+  {#if !store.isAuthScreen}
+    <div class="chrome-enter" in:fly={{ y: -18, duration: 280, easing: cubicOut }}>
+      <TopBar />
     </div>
-  {:else if store.screen === "threads"}
-    <ThreadsView />
-  {:else if store.screen === "sharing"}
-    <SharingView />
-  {:else if store.screen === "settings"}
-    <SettingsView />
-  {:else if store.screen === "operator"}
-    <OperatorView />
-  {:else}
-    <AuthViews />
   {/if}
-</main>
 
-<ParleyDrawer />
-<CommandPalette />
-<MockSwitcher />
+  <main class="main-slot" class:morph-in={store.authMorphActive && !store.isAuthScreen}>
+    {#if store.screen === "received" || store.screen === "sent" || store.screen === "resolved"}
+      <div class="board-enter" in:scale={{ start: 0.965, duration: 300, easing: cubicOut }}>
+        <KanbanBoard />
+      </div>
+    {:else if store.screen === "threads"}
+      <ThreadsView />
+    {:else if store.screen === "sharing"}
+      <SharingView />
+    {:else if store.screen === "settings"}
+      <SettingsView />
+    {:else if store.screen === "operator"}
+      <OperatorView />
+    {:else}
+      <AuthViews />
+    {/if}
+  </main>
+
+  <ParleyDrawer />
+  <CommandPalette />
+  {#if store.mockMode}
+    <MockSwitcher />
+  {/if}
+{/if}
 
 {#if store.toastVisible}
   <div class="toast" transition:fly={{ y: 12, duration: 180 }}>

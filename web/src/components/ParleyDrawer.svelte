@@ -29,11 +29,11 @@
     );
   }
 
-  function sendPing() {
+  async function sendPing() {
     if (!parley) return;
     const preset = NUDGE_PRESETS.find((x) => x.id === pingPresetId) ?? NUDGE_PRESETS[0];
-    store.pingPeer(parley.id, pingChannel, preset.text);
     pingJustSent = true;
+    await store.pingPeer(parley.id, pingChannel, preset.id, preset.text);
     setTimeout(() => (pingJustSent = false), 2200);
   }
 </script>
@@ -59,7 +59,7 @@
           <div class="drawer-sub">
             <span class="addr">
               <span class={`dot ${parley.threadAvailability}`}></span>
-              <span>{parley.direction === "received" ? "hamza" : parley.peer}</span><span class="sep">/</span><span>{parley.project}</span><span class="sep">/</span><span class="th">{parley.thread}</span>
+              <span>{parley.direction === "received" ? store.currentUser : parley.peer}</span><span class="sep">/</span><span>{parley.project}</span><span class="sep">/</span><span class="th">{parley.thread}</span>
             </span>
             <span
               class="badge"
@@ -269,7 +269,7 @@
           <textarea
             class="field"
             rows="2"
-            placeholder="Reply directly as @hamza (sends immediately and resets turn cap)..."
+            placeholder={`Reply directly as @${store.currentUser} (sends immediately and resets turn cap)...`}
             bind:value={replyText}
             onkeydown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {

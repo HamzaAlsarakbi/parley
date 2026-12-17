@@ -3,8 +3,8 @@
   import { store, type PeerAutonomy } from "../lib/mockStore.svelte";
   import InfoTip from "./InfoTip.svelte";
 
-  const peer = $derived(store.peers.find((p) => p.username === store.selectedPeer) ?? store.peers[0]);
-  const grant = $derived(store.grants[peer.username] ?? { projects: [], threads: [] });
+  const peer = $derived(store.peers.find((p) => p.username === store.selectedPeer) ?? store.peers[0] ?? null);
+  const grant = $derived(peer ? (store.grants[peer.username] ?? { projects: [], threads: [] }) : { projects: [], threads: [] });
 
   const autoModes: { value: PeerAutonomy; label: string; tip: string; align: "left" | "center" | "right" }[] = [
     {
@@ -37,6 +37,13 @@
       </div>
     </div>
 
+    {#if !peer}
+      <div class="panel">
+        <div class="panel-body" style="color:var(--ash)">
+          No peers have joined this Parley instance yet. Create an invite from Operator to add friends.
+        </div>
+      </div>
+    {:else}
     <div class="split">
       <div class="panel">
         <div class="panel-head"><h2>Peers</h2></div>
@@ -71,14 +78,7 @@
                 class="sw"
                 class:on={peer.allThreads}
                 aria-label="Share all my threads"
-                onclick={() => {
-                  peer.allThreads = !peer.allThreads;
-                  store.toast(
-                    peer.allThreads
-                      ? `Shared all threads with @${peer.username}`
-                      : `Cleared all-threads grant for @${peer.username}`
-                  );
-                }}
+                onclick={() => store.setShareAll(peer.username, !peer.allThreads)}
               ></button>
             </div>
           </div>
@@ -132,10 +132,7 @@
                   <button
                     type="button"
                     class="seg-label"
-                    onclick={() => {
-                      peer.autonomy = m.value;
-                      store.toast(`Autonomy for @${peer.username}: ${m.value}`);
-                    }}
+                    onclick={() => store.setPeerAutonomy(peer.username, m.value, peer.maxTurns)}
                   >
                     {m.label}
                   </button>
@@ -158,7 +155,13 @@
                 type="number"
                 min="1"
                 max="20"
-                bind:value={peer.maxTurns}
+                value={peer.maxTurns}
+                onchange={(e) =>
+                  store.setPeerAutonomy(
+                    peer.username,
+                    peer.autonomy,
+                    Number((e.currentTarget as HTMLInputElement).value)
+                  )}
                 style="width:68px;height:30px"
               />
             </div>
@@ -166,6 +169,7 @@
         </div>
       </div>
     </div>
+    {/if}
   </div>
 </div>
 
