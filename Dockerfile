@@ -16,10 +16,11 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
 COPY --from=web /src/web/dist ./web/dist
-RUN cargo build --release -p parley-server
+RUN cargo build --release -p parley-server && mkdir -p /var/lib/parley
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=builder /src/target/release/parley-server /usr/local/bin/parley-server
+COPY --from=builder --chown=65532:65532 /var/lib/parley /var/lib/parley
 ENV PARLEY_LISTEN=0.0.0.0:8080
 ENV PARLEY_DATA_DIR=/var/lib/parley
 USER 65532:65532
