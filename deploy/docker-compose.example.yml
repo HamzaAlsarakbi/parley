@@ -1,42 +1,106 @@
+# Parley production stack behind a Cloudflare Tunnel, updated by Watchtower.
+# Copy to docker-compose.yml on the host and supply TUNNEL_TOKEN in .env next to it.
+# Never publish port 8080 directly when PARLEY_CLIENT_IP_HEADER=CF-Connecting-IP is set.
+
 services:
   parley:
     image: ghcr.io/hamzaalsarakbi/parley:main
-    container_name: parley
+    container_name: parley_app
     restart: unless-stopped
+    user: "65532:65532"
     read_only: true
-    security_opt:
-      - no-new-privileges:true
     cap_drop:
       - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=16m,uid=65532,gid=65532,mode=0700
     environment:
-      PARLEY_PUBLIC_URL: https://parley.hamzaalsarakbi.com
-      PARLEY_DATA_DIR: /var/lib/parley
-      PARLEY_LISTEN: 0.0.0.0:8080
-      PARLEY_CLIENT_IP_HEADER: CF-Connecting-IP
-      PARLEY_WEBHOOK_ALLOWLIST: discord.com,discordapp.com,api.telegram.org,ntfy.sh
-      PARLEY_VAPID_SUBJECT: https://parley.hamzaalsarakbi.com
+      - PARLEY_PUBLIC_URL=https://parley.hamzaalsarakbi.com
+      - PARLEY_CLIENT_IP_HEADER=CF-Connecting-IP
+      - PARLEY_WEBHOOK_ALLOWLIST=discord.com,discordapp.com,api.telegram.org,ntfy.sh
+      - PARLEY_LOG=info
     volumes:
-      - parley_data:/var/lib/parley
-    labels:
-      - com.centurylinklabs.watchtower.enable=true
+      - parley-state:/var/lib/parley
+    # parley-internal lets cloudflared reach http://parley:8080; parley-egress allows
+    # SSRF-checked HTTPS delivery to allowlisted webhooks (Discord, Telegram, ntfy).
+    networks:
+      - parley-internal
+      - parley-egress
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/parley-server", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
 
-  parley_cloudflared:
-    image: cloudflare/cloudflared:latest
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
     container_name: parley_cloudflared
     restart: unless-stopped
-    command: tunnel --no-autoupdate run
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 256
     environment:
-      TUNNEL_TOKEN: ${PARLEY_TUNNEL_TOKEN:?set PARLEY_TUNNEL_TOKEN}
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+    command: tunnel --no-autoupdate run
+    networks:
+      - parley-internal
+      - parley-egress
     depends_on:
       - parley
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
 
-  parley_watchtower:
-    image: containrrr/watchtower:latest
+  watchtower:
+    image: containrrr/watchtower:1.7.1@sha256:6dd50763bbd632a83cb154d5451700530d1e44200b268a4e9488fefdfcf2b038
     container_name: parley_watchtower
     restart: unless-stopped
-    command: --interval 300 --cleanup --label-enable
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    environment:
+      - DOCKER_API_VERSION=1.44
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_INCLUDE_RESTARTING=true
+      - WATCHTOWER_POLL_INTERVAL=300
+    command: parley_app
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - parley-updates
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
 
 volumes:
-  parley_data:
+  parley-state:
+    name: parley-state
+
+networks:
+  parley-internal:
+    internal: true
+  parley-egress:
+  parley-updates:

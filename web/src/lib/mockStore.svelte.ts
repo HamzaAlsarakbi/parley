@@ -612,6 +612,7 @@ const MOCK_PARLEYS: ParleyItem[] = [
 ];
 
 function detectMockMode(): boolean {
+  if (import.meta.env.VITE_DEMO_MODE === "1") return true;
   if (typeof window === "undefined") return false;
   return new URLSearchParams(window.location.search).get("mock") === "1";
 }
@@ -669,6 +670,7 @@ class ParleyStore {
   constructor() {
     if (this.mockMode) {
       this.seedMockData();
+      this.syncMockPath();
       this.booted = true;
     } else if (typeof window !== "undefined") {
       window.addEventListener("popstate", () => {
@@ -676,6 +678,21 @@ class ParleyStore {
       });
       void this.bootLive();
     }
+  }
+
+  private syncMockPath() {
+    if (typeof window === "undefined") return;
+    const path = window.location.pathname;
+    if (path === "/sent") this.screen = "sent";
+    else if (path === "/resolved") this.screen = "resolved";
+    else if (path === "/threads") this.screen = "threads";
+    else if (path === "/sharing") this.screen = "sharing";
+    else if (path === "/settings") this.screen = "settings";
+    else if (path === "/operator") this.screen = "operator";
+    else if (path === "/login") this.screen = "login";
+    else if (path.startsWith("/invite")) this.screen = "invite";
+    else if (path === "/cli-auth") this.screen = "cli-auth";
+    else this.screen = "received";
   }
 
   private seedMockData() {

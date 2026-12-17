@@ -4,7 +4,10 @@
 # Web
 /web/node_modules
 /web/dist
+/web/dist-demo
 /web/.svelte-kit
+/demo-worker/node_modules
+/demo-worker/.wrangler
 
 # Local runtime data
 /.data

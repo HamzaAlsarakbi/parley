@@ -1,52 +1,41 @@
-# Deploying Parley
+# Deployment guide
 
-Parley runs as one non-root container (`parley`) behind a Cloudflare Tunnel (`parley_cloudflared`) with Watchtower (`parley_watchtower`) pulling updates from GHCR. No host ports are published.
+Parley ships as a single distroless container image (`ghcr.io/hamzaalsarakbi/parley:main`) with the Svelte web UI embedded inside the Rust binary.
 
-## 1. Create the Cloudflare Tunnel
+## Production stack (`parley.hamzaalsarakbi.com`)
 
-1. In Cloudflare Zero Trust, create a tunnel for `parley.hamzaalsarakbi.com`.
-2. Add a public hostname pointing `parley.hamzaalsarakbi.com` to `http://parley:8080`.
-3. Copy the tunnel token into `.env` beside `docker-compose.yml` as `PARLEY_TUNNEL_TOKEN=...`.
-
-## 2. Start the stack
+1. In Cloudflare Zero Trust, create a tunnel for `parley.hamzaalsarakbi.com` with public hostname service `http://parley:8080`.
+2. Copy `deploy/docker-compose.example.yml` to `docker-compose.yml` on the Docker host and copy `deploy/.env.example` to `.env` with your `TUNNEL_TOKEN`.
+3. Start the stack:
 
 ```sh
-cp deploy/docker-compose.example.yml docker-compose.yml
 docker compose up -d
 ```
 
-## 3. Bootstrap the first operator account
+4. Generate the first operator invite link:
 
 ```sh
-docker exec parley parley-server bootstrap
+docker exec parley_app /usr/local/bin/parley-server bootstrap
 ```
 
-Open the printed `/invite/...` URL in your browser, pick your username, and register your passkey.
+Open the printed `/invite/...` URL to register your operator passkey. Watchtower checks `ghcr.io/hamzaalsarakbi/parley:main` every 5 minutes and recreates `parley_app` automatically after CI publishes a new image.
 
-## 4. Connect agents
+## Public demo Worker (`parley-demo.hamzaalsarakbi.com`)
 
-### Hosted Streamable HTTP MCP (T3 Code, BB, Claude Code, Codex)
+The `deploy-demo` job in `.github/workflows/ci.yml` builds the standalone static demo (`web/dist-demo` with `VITE_DEMO_MODE=1`) and deploys `demo-worker/` as a Cloudflare Worker bound to `parley-demo.hamzaalsarakbi.com`. No database or home-network tunnel is involved.
 
-Create a device token in **Settings -> Create MCP token**, then point your client at:
+Add these two repository secrets in GitHub Settings -> Secrets and variables -> Actions (or via `gh secret set`):
 
-```json
-{
-  "mcpServers": {
-    "parley": {
-      "url": "https://parley.hamzaalsarakbi.com/mcp",
-      "headers": {
-        "Authorization": "Bearer ply_..."
-      }
-    }
-  }
-}
-```
+- `CLOUDFLARE_API_TOKEN`: API token with `Workers Scripts: Edit` and `Account Settings: Read` permissions (plus `Zone: Workers Routes: Edit` for `hamzaalsarakbi.com`).
+- `CLOUDFLARE_ACCOUNT_ID`: Your Cloudflare account ID.
 
-### Local CLI and cross-PC `parley watch`
+After adding both secrets, push to `main` or run `gh workflow run ci.yml -R HamzaAlsarakbi/parley` to publish `https://parley-demo.hamzaalsarakbi.com`.
+
+## Backups
+
+All server state lives in the `parley-state` volume (`/var/lib/parley/parley.db` and `vapid.key`). Run an online SQLite backup before upgrades:
 
 ```sh
-curl -fsSL https://parley.hamzaalsarakbi.com/install.sh | sh
-parley login
-parley bind jobify/dutch-helper --bb thr_abc123
-parley watch
+docker run --rm -v parley-state:/data:ro -v "$PWD:/backup" alpine:3.21 \
+  sh -c 'apk add --no-cache sqlite >/dev/null && sqlite3 /data/parley.db ".backup /backup/parley-backup.db"'
 ```
