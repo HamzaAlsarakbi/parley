@@ -6,6 +6,7 @@ pub mod events;
 pub mod mcp;
 pub mod ratelimit;
 pub mod routes;
+pub mod skill;
 pub mod ssrf;
 pub mod webui;
 
@@ -19,6 +20,9 @@ use tower_http::trace::TraceLayer;
 pub fn build_app(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(webui::healthz))
+        .route("/skill.md", get(skill::skill_md))
+        .route("/llms.txt", get(skill::llms_txt))
+        .route("/.well-known/parley.json", get(skill::well_known_parley))
         .route("/install.sh", get(routes::install_sh))
         .route("/install.ps1", get(routes::install_ps1))
         // Hosted Streamable HTTP MCP (2025-03-26)

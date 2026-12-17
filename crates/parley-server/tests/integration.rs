@@ -520,3 +520,80 @@ async fn webhook_ssrf_and_allowlist_rejected_on_api() {
     .await;
     assert_eq!(st, StatusCode::CREATED);
 }
+
+#[tokio::test]
+async fn agent_discovery_endpoints_and_mcp_onboarding() {
+    let (_dir, state) = test_state();
+    let hamza = state.db.create_user("hamza", true).unwrap();
+    let (_, tok) = state.db.create_device_token(&hamza.id, "dev").unwrap();
+    let app = build_app(state);
+
+    // /skill.md and /llms.txt render public_origin
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/skill.md")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let skill_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let skill_text = String::from_utf8(skill_bytes.to_vec()).unwrap();
+    assert!(skill_text.contains("http://localhost:8080/mcp"));
+    assert!(skill_text.contains("parley login http://localhost:8080"));
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/llms.txt")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // /.well-known/parley.json returns structured discovery metadata
+    let (st, wk) = req_json(&app, Method::GET, "/.well-known/parley.json", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(wk["mcp"]["url"], "http://localhost:8080/mcp");
+    assert_eq!(wk["skill_url"], "http://localhost:8080/skill.md");
+
+    // Unauthenticated POST /mcp returns 401 with onboarding URLs
+    let (st, unauth) = req_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        None,
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(unauth["skill_url"], "http://localhost:8080/skill.md");
+    assert_eq!(unauth["hosted_mcp_url"], "http://localhost:8080/mcp");
+
+    // Authenticated initialize includes instructions with untrusted_data boundary
+    let (st, init) = req_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok),
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("untrusted_data")
+    );
+}
