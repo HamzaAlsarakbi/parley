@@ -597,3 +597,217 @@ async fn agent_discovery_endpoints_and_mcp_onboarding() {
             .contains("untrusted_data")
     );
 }
+
+#[tokio::test]
+async fn usernames_uniqueness_device_rename_invite_name_feedback_and_news() {
+    let (_dir, state) = test_state();
+    let hamza = state.db.create_user("hamza", true).unwrap();
+    let tariq = state.db.create_user("tariq", false).unwrap();
+    let (dev_h, tok_hamza) = state
+        .db
+        .create_device_token(&hamza.id, "old-laptop")
+        .unwrap();
+    let (_, tok_tariq) = state.db.create_device_token(&tariq.id, "t-dev").unwrap();
+
+    // Direct DB duplicate (case-insensitive) blocked cleanly
+    assert_eq!(
+        state
+            .db
+            .create_user_checked("TARIQ", false)
+            .unwrap()
+            .unwrap_err(),
+        "username_taken"
+    );
+
+    let app = build_app(state);
+
+    // 1. Self-rename blocked on duplicate (case-insensitive)
+    let (st, dup) = req_json(
+        &app,
+        Method::PATCH,
+        "/api/me/username",
+        Some(&tok_hamza),
+        Some(json!({ "username": "TaRiQ" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(dup["error"], "username_taken");
+
+    // 2. Self-rename succeeds and updates /api/me
+    let (st, ok_rename) = req_json(
+        &app,
+        Method::PATCH,
+        "/api/me/username",
+        Some(&tok_hamza),
+        Some(json!({ "username": "hamza-dev" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ok_rename["username"], "hamza-dev");
+
+    // 3. Operator rename works and blocks duplicates
+    let (st, _) = req_json(
+        &app,
+        Method::PATCH,
+        "/api/operator/users/tariq/username",
+        Some(&tok_hamza),
+        Some(json!({ "username": "hamza-dev" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    let (st, op_ren) = req_json(
+        &app,
+        Method::PATCH,
+        "/api/operator/users/tariq/username",
+        Some(&tok_hamza),
+        Some(json!({ "username": "tariq-k" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(op_ren["username"], "tariq-k");
+
+    // 4. Invite creation rejects blank/whitespace for_name
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/api/operator/invites",
+        Some(&tok_hamza),
+        Some(json!({ "for_name": "   " })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 5. Device token rename
+    let (st, dev_ren) = req_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/me/devices/{}", dev_h.id),
+        Some(&tok_hamza),
+        Some(json!({ "name": "harch-workstation" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dev_ren["name"], "harch-workstation");
+
+    // 6. Feedback submit + operator list/done/delete
+    let (st, fb_create) = req_json(
+        &app,
+        Method::POST,
+        "/api/feedback",
+        Some(&tok_tariq),
+        Some(json!({ "kind": "idea", "text": "Great search palette!" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let fb_id = fb_create["id"].as_str().unwrap().to_string();
+
+    let (st, fb_list) = req_json(
+        &app,
+        Method::GET,
+        "/api/operator/feedback",
+        Some(&tok_hamza),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fb_list["feedback"].as_array().unwrap().len(), 1);
+    assert_eq!(fb_list["feedback"][0]["user"], "tariq-k");
+
+    let (st, _) = req_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/operator/feedback/{fb_id}"),
+        Some(&tok_hamza),
+        Some(json!({ "done": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = req_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/operator/feedback/{fb_id}"),
+        Some(&tok_hamza),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 7. What's new unread -> seen flow
+    let (st, news_before) = req_json(&app, Method::GET, "/api/news", Some(&tok_hamza), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(news_before["unread"], true);
+
+    let (st, _) = req_json(&app, Method::POST, "/api/news/seen", Some(&tok_hamza), None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, me_after) = req_json(&app, Method::GET, "/api/me", Some(&tok_hamza), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(me_after["news_unread"], false);
+
+    // 8. Unlimited auto-send (max_turns = 0) never trips turn cap
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/api/projects",
+        Some(&tok_hamza),
+        Some(json!({ "slug": "demo", "description": "demo" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/api/projects/demo/threads",
+        Some(&tok_hamza),
+        Some(json!({ "slug": "bot", "title": "Bot", "description": "Bot", "default_autonomy": "auto", "default_max_turns": 0 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        "/api/sharing",
+        Some(&tok_hamza),
+        Some(json!({ "grantee": "tariq-k", "scope": "all_threads", "grant": "allow" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        "/api/autonomy",
+        Some(&tok_hamza),
+        Some(json!({ "peer": "tariq-k", "mode": "auto", "max_turns": 0 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, opened) = req_json(
+        &app,
+        Method::POST,
+        "/api/parleys",
+        Some(&tok_tariq),
+        Some(json!({ "owner": "hamza-dev", "project": "demo", "thread": "bot", "subject": "Unlimited check", "body": "Q1" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let pid = opened["id"].as_str().unwrap().to_string();
+
+    for i in 1..=8 {
+        let (st, rep) = req_json(
+            &app,
+            Method::POST,
+            &format!("/api/parleys/{pid}/messages"),
+            Some(&tok_hamza),
+            Some(json!({ "body": format!("Auto reply {i}") })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            rep["message"]["state"], "sent",
+            "unlimited auto-send must not pause at turn {i}"
+        );
+    }
+}

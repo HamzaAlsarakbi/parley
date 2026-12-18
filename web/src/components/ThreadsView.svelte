@@ -79,10 +79,10 @@
               <input class="field" required bind:value={regTitle} placeholder="Dutch pipeline and backend" />
             </div>
             <div>
-              <div class="rail-label" style="margin-bottom:6px">Default autonomy</div>
+              <div class="rail-label" style="margin-bottom:6px">Default reply mode</div>
               <select class="field" bind:value={regAutonomy}>
-                <option value="approve">Approve</option>
-                <option value="auto">Auto-reply</option>
+                <option value="approve">Require approval</option>
+                <option value="auto">Auto-send</option>
               </select>
             </div>
           </div>
@@ -91,8 +91,8 @@
             <input class="field" bind:value={regDesc} placeholder="What questions this thread answers" />
           </div>
           <div style="display:flex;justify-content:flex-end;gap:10px;align-items:center">
-            <span class="mono" style="font-size:12px;color:var(--ash)">Turn cap</span>
-            <input class="field mono num" type="number" min="1" max="20" bind:value={regTurns} style="width:72px" />
+            <span class="mono" style="font-size:12px;color:var(--ash)">Turn cap (0 = no cap)</span>
+            <input class="field mono num" type="number" min="0" max="20" bind:value={regTurns} style="width:72px" />
             <button type="submit" class="btn seal">Save thread</button>
           </div>
         </div>
@@ -149,14 +149,24 @@
             <div class="thread-controls">
               <select
                 class="filter-sel"
-                value={th.defaultAutonomy}
-                onchange={(e) =>
-                  store.updateThread(proj.slug, th.slug, {
-                    default_autonomy: (e.currentTarget as HTMLSelectElement).value as AutonomyMode
-                  })}
+                value={th.defaultAutonomy === "approve" ? "approve" : th.defaultMaxTurns === 0 ? "auto_unlimited" : "auto_capped"}
+                onchange={(e) => {
+                  const v = (e.currentTarget as HTMLSelectElement).value;
+                  if (v === "approve") {
+                    void store.updateThread(proj.slug, th.slug, { default_autonomy: "approve" });
+                  } else if (v === "auto_unlimited") {
+                    void store.updateThread(proj.slug, th.slug, { default_autonomy: "auto", default_max_turns: 0 });
+                  } else {
+                    void store.updateThread(proj.slug, th.slug, {
+                      default_autonomy: "auto",
+                      default_max_turns: th.defaultMaxTurns > 0 ? th.defaultMaxTurns : 6
+                    });
+                  }
+                }}
               >
-                <option value="approve">Default: Approve</option>
-                <option value="auto">Default: Auto ({th.defaultMaxTurns} turns)</option>
+                <option value="approve">Default: Require approval</option>
+                <option value="auto_capped">Default: Auto-send (cap {th.defaultMaxTurns > 0 ? th.defaultMaxTurns : 6})</option>
+                <option value="auto_unlimited">Default: Auto-send (no cap)</option>
               </select>
               <button
                 class="btn sm"

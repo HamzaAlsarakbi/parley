@@ -11,6 +11,8 @@
   import OperatorView from "./components/OperatorView.svelte";
   import AuthViews from "./components/AuthViews.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
+  import FeedbackDialog from "./components/FeedbackDialog.svelte";
+  import NewsDialog from "./components/NewsDialog.svelte";
   import MockSwitcher from "./components/MockSwitcher.svelte";
 
   function onKeydown(e: KeyboardEvent) {
@@ -19,6 +21,8 @@
       store.cmdkOpen = !store.cmdkOpen;
     } else if (e.key === "Escape") {
       if (store.cmdkOpen) store.cmdkOpen = false;
+      else if (store.feedbackOpen) store.feedbackOpen = false;
+      else if (store.newsOpen) store.newsOpen = false;
       else if (store.tokenModalOpen) store.tokenModalOpen = false;
       else if (store.activeParleyId) store.closeDrawer();
     }
@@ -54,6 +58,8 @@
 
   <ParleyDrawer />
   <CommandPalette />
+  <FeedbackDialog />
+  <NewsDialog />
   {#if store.mockMode}
     <MockSwitcher />
   {/if}

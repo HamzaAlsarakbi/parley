@@ -84,7 +84,11 @@ pub fn build_watch_prompt(ev: &WatchDispatchEvent) -> String {
         id = ev.parley_id,
         seq = ev.msg_seq,
         turns = ev.turn_count,
-        max = ev.max_turns,
+        max = if ev.max_turns == 0 {
+            "unlimited".to_string()
+        } else {
+            ev.max_turns.to_string()
+        },
         sender = safe_sender,
         subject = safe_subject,
         body = safe_body,

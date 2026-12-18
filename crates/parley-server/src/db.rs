@@ -4,11 +4,11 @@ use anyhow::{Context, Result};
 use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
 use parley_core::{
-    AutonomyMode, Availability, DEFAULT_MAX_TURNS, DeviceView, EffectiveAutonomy, HoldReason,
-    MeCounts, MessageState, MessageView, ParleyDetail, ParleyPhase, ParleySummary, PasskeyView,
-    PeerSharingEntry, ProjectWithThreads, RESOLVED_RETENTION_DAYS, ShareScope, Side, ThreadView,
-    UserSummary, WatchDispatchEvent, WebhookView, project_received_column, project_sent_column,
-    resolve_autonomy,
+    AutonomyMode, Availability, DEFAULT_MAX_TURNS, DeviceView, EffectiveAutonomy, FeedbackView,
+    HoldReason, MeCounts, MessageState, MessageView, ParleyDetail, ParleyPhase, ParleySummary,
+    PasskeyView, PeerSharingEntry, ProjectWithThreads, RESOLVED_RETENTION_DAYS, ShareScope, Side,
+    ThreadView, UserSummary, WatchDispatchEvent, WebhookView, project_received_column,
+    project_sent_column, resolve_autonomy,
 };
 use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -98,8 +98,11 @@ impl Db {
                 id TEXT PRIMARY KEY,
                 username TEXT NOT NULL UNIQUE,
                 is_operator INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                news_seen_at TEXT
             );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower
+                ON users(LOWER(username));
 
             CREATE TABLE IF NOT EXISTS passkeys (
                 id TEXT PRIMARY KEY,
@@ -183,7 +186,7 @@ impl Db {
                 paused INTEGER NOT NULL DEFAULT 0,
                 last_seen_at TEXT,
                 default_autonomy TEXT NOT NULL DEFAULT 'approve' CHECK (default_autonomy IN ('approve', 'auto')),
-                default_max_turns INTEGER NOT NULL DEFAULT 6 CHECK (default_max_turns BETWEEN 1 AND 20),
+                default_max_turns INTEGER NOT NULL DEFAULT 6 CHECK (default_max_turns BETWEEN 0 AND 20),
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 deleted_at TEXT
@@ -218,7 +221,7 @@ impl Db {
                 peer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
                 mode TEXT NOT NULL CHECK (mode IN ('approve', 'auto')),
-                max_turns INTEGER NOT NULL DEFAULT 6 CHECK (max_turns BETWEEN 1 AND 20),
+                max_turns INTEGER NOT NULL DEFAULT 6 CHECK (max_turns BETWEEN 0 AND 20),
                 updated_at TEXT NOT NULL
             );
             CREATE UNIQUE INDEX IF NOT EXISTS idx_auto_peer
@@ -295,6 +298,15 @@ impl Db {
                 last_error TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS feedback (
+                id TEXT PRIMARY KEY,
+                user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('idea', 'bug', 'other')),
+                text TEXT NOT NULL,
+                done INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS audit_log (
                 id TEXT PRIMARY KEY,
                 actor_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
@@ -306,6 +318,82 @@ impl Db {
             );
             ",
         )?;
+        // Idempotent column migration for existing databases
+        let _ = conn.execute("ALTER TABLE users ADD COLUMN news_seen_at TEXT", []);
+
+        // Relax legacy CHECK (max_turns BETWEEN 1 AND 20) -> BETWEEN 0 AND 20 (0 = unlimited)
+        let threads_sql: Option<String> = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'threads'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if threads_sql
+            .as_deref()
+            .is_some_and(|s| s.contains("BETWEEN 1 AND 20"))
+        {
+            conn.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 BEGIN;
+                 CREATE TABLE threads_new (
+                     id TEXT PRIMARY KEY,
+                     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                     slug TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     description TEXT NOT NULL DEFAULT '',
+                     paused INTEGER NOT NULL DEFAULT 0,
+                     last_seen_at TEXT,
+                     default_autonomy TEXT NOT NULL DEFAULT 'approve' CHECK (default_autonomy IN ('approve', 'auto')),
+                     default_max_turns INTEGER NOT NULL DEFAULT 6 CHECK (default_max_turns BETWEEN 0 AND 20),
+                     created_at TEXT NOT NULL,
+                     updated_at TEXT NOT NULL,
+                     deleted_at TEXT
+                 );
+                 INSERT INTO threads_new SELECT * FROM threads;
+                 DROP TABLE threads;
+                 ALTER TABLE threads_new RENAME TO threads;
+                 CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_proj_slug_active
+                     ON threads(project_id, slug) WHERE deleted_at IS NULL;
+                 COMMIT;
+                 PRAGMA foreign_keys = ON;",
+            )?;
+        }
+
+        let auto_sql: Option<String> = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'autonomy_overrides'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if auto_sql
+            .as_deref()
+            .is_some_and(|s| s.contains("BETWEEN 1 AND 20"))
+        {
+            conn.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 BEGIN;
+                 CREATE TABLE autonomy_overrides_new (
+                     id TEXT PRIMARY KEY,
+                     owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                     peer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                     thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
+                     mode TEXT NOT NULL CHECK (mode IN ('approve', 'auto')),
+                     max_turns INTEGER NOT NULL DEFAULT 6 CHECK (max_turns BETWEEN 0 AND 20),
+                     updated_at TEXT NOT NULL
+                 );
+                 INSERT INTO autonomy_overrides_new SELECT * FROM autonomy_overrides;
+                 DROP TABLE autonomy_overrides;
+                 ALTER TABLE autonomy_overrides_new RENAME TO autonomy_overrides;
+                 CREATE UNIQUE INDEX IF NOT EXISTS idx_auto_peer
+                     ON autonomy_overrides(owner_id, peer_id) WHERE thread_id IS NULL;
+                 CREATE UNIQUE INDEX IF NOT EXISTS idx_auto_peer_thread
+                     ON autonomy_overrides(owner_id, peer_id, thread_id) WHERE thread_id IS NOT NULL;
+                 COMMIT;
+                 PRAGMA foreign_keys = ON;",
+            )?;
+        }
         Ok(())
     }
 
@@ -342,19 +430,151 @@ impl Db {
     }
 
     pub fn create_user(&self, username: &str, is_operator: bool) -> Result<UserSummary> {
+        match self.create_user_checked(username, is_operator)? {
+            Ok(u) => Ok(u),
+            Err(code) => Err(anyhow::anyhow!(code)),
+        }
+    }
+
+    pub fn create_user_checked(
+        &self,
+        username: &str,
+        is_operator: bool,
+    ) -> Result<std::result::Result<UserSummary, &'static str>> {
         let conn = self.lock();
+        let norm = username.trim().to_ascii_lowercase();
         let id = format!("usr_{}", Uuid::new_v4().simple());
         let now = Utc::now();
-        conn.execute(
+        match conn.execute(
             "INSERT INTO users (id, username, is_operator, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, username, i32::from(is_operator), fmt_dt(now)],
+            params![id, norm, i32::from(is_operator), fmt_dt(now)],
+        ) {
+            Ok(_) => Ok(Ok(UserSummary {
+                id,
+                username: norm,
+                operator: is_operator,
+                created_at: now,
+            })),
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Ok(Err("username_taken"))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn rename_user(
+        &self,
+        user_id: &str,
+        new_username: &str,
+    ) -> Result<std::result::Result<UserSummary, &'static str>> {
+        let conn = self.lock();
+        let norm = new_username.trim().to_ascii_lowercase();
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE LOWER(username) = LOWER(?1) AND id != ?2",
+            params![norm, user_id],
+            |r| r.get(0),
         )?;
-        Ok(UserSummary {
-            id,
-            username: username.to_string(),
-            operator: is_operator,
-            created_at: now,
-        })
+        if exists > 0 {
+            return Ok(Err("username_taken"));
+        }
+        match conn.execute(
+            "UPDATE users SET username = ?1 WHERE id = ?2",
+            params![norm, user_id],
+        ) {
+            Ok(0) => Ok(Err("not_found")),
+            Ok(_) => {
+                let user = conn.query_row(
+                    "SELECT id, username, is_operator, created_at FROM users WHERE id = ?1",
+                    params![user_id],
+                    |r| {
+                        Ok(UserSummary {
+                            id: r.get(0)?,
+                            username: r.get(1)?,
+                            operator: r.get::<_, i32>(2)? != 0,
+                            created_at: parse_dt(&r.get::<_, String>(3)?),
+                        })
+                    },
+                )?;
+                Ok(Ok(user))
+            }
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Ok(Err("username_taken"))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn get_news_seen(&self, user_id: &str) -> Result<Option<String>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT news_seen_at FROM users WHERE id = ?1",
+                params![user_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    pub fn mark_news_seen(&self, user_id: &str, latest_date: &str) -> Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE users SET news_seen_at = ?1 WHERE id = ?2",
+            params![latest_date, user_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_feedback(&self, user_id: &str, kind: &str, text: &str) -> Result<String> {
+        let conn = self.lock();
+        let id = format!("fb_{}", Uuid::new_v4().simple());
+        conn.execute(
+            "INSERT INTO feedback (id, user_id, kind, text, done, created_at) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+            params![id, user_id, kind, text, fmt_dt(Utc::now())],
+        )?;
+        Ok(id)
+    }
+
+    pub fn list_feedback(&self) -> Result<Vec<FeedbackView>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT f.id, u.username, f.kind, f.text, f.done, f.created_at
+             FROM feedback f
+             LEFT JOIN users u ON u.id = f.user_id
+             ORDER BY f.done ASC, f.created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(FeedbackView {
+                    id: r.get(0)?,
+                    user: r.get(1)?,
+                    kind: r.get(2)?,
+                    text: r.get(3)?,
+                    done: r.get::<_, i32>(4)? != 0,
+                    created_at: parse_dt(&r.get::<_, String>(5)?),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn set_feedback_done(&self, id: &str, done: bool) -> Result<bool> {
+        let conn = self.lock();
+        let n = conn.execute(
+            "UPDATE feedback SET done = ?1 WHERE id = ?2",
+            params![i32::from(done), id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn delete_feedback(&self, id: &str) -> Result<bool> {
+        let conn = self.lock();
+        let n = conn.execute("DELETE FROM feedback WHERE id = ?1", params![id])?;
+        Ok(n > 0)
     }
 
     pub fn get_user_by_id(&self, id: &str) -> Result<Option<UserSummary>> {
@@ -379,8 +599,8 @@ impl Db {
         let conn = self.lock();
         Ok(conn
             .query_row(
-                "SELECT id, username, is_operator, created_at FROM users WHERE username = ?1",
-                params![username],
+                "SELECT id, username, is_operator, created_at FROM users WHERE LOWER(username) = LOWER(?1)",
+                params![username.trim()],
                 |r| {
                     Ok(UserSummary {
                         id: r.get(0)?,
@@ -744,6 +964,15 @@ impl Db {
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    pub fn rename_device(&self, user_id: &str, device_id: &str, new_name: &str) -> Result<bool> {
+        let conn = self.lock();
+        let n = conn.execute(
+            "UPDATE device_tokens SET name = ?1 WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
+            params![new_name, device_id, user_id],
+        )?;
+        Ok(n > 0)
     }
 
     pub fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<bool> {
@@ -1971,7 +2200,7 @@ impl Db {
         } else if side == Side::Target {
             if eff.mode == AutonomyMode::Approve {
                 Some(HoldReason::ApprovalRequired)
-            } else if auto_turns >= eff.max_turns {
+            } else if eff.max_turns > 0 && auto_turns >= eff.max_turns {
                 Some(HoldReason::TurnCapReached)
             } else {
                 None

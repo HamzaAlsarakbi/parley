@@ -46,7 +46,7 @@ pub enum ValidationError {
     TooLong { field: &'static str, max: usize },
     #[error("{0} cannot be empty")]
     Empty(&'static str),
-    #[error("max_turns must be between 1 and 20")]
+    #[error("max_turns must be 0 (unlimited) or between 1 and 20")]
     InvalidMaxTurns,
 }
 
@@ -142,7 +142,7 @@ pub fn validate_description(s: &str) -> Result<String, ValidationError> {
 }
 
 pub fn validate_max_turns(v: i64) -> Result<i64, ValidationError> {
-    if !(1..=20).contains(&v) {
+    if !(0..=20).contains(&v) {
         return Err(ValidationError::InvalidMaxTurns);
     }
     Ok(v)

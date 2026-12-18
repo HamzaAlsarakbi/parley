@@ -4,6 +4,7 @@ pub mod db;
 pub mod error;
 pub mod events;
 pub mod mcp;
+pub mod news;
 pub mod ratelimit;
 pub mod routes;
 pub mod skill;
@@ -43,6 +44,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .route("/api/resets/{code}/begin", post(routes::reset_begin))
         .route("/api/resets/{code}/finish", post(routes::reset_finish))
         .route("/api/me", get(routes::get_me))
+        .route("/api/me/username", patch(routes::rename_me))
         .route("/api/me/passkeys", get(routes::list_passkeys))
         .route("/api/me/passkeys/begin", post(routes::add_passkey_begin))
         .route("/api/me/passkeys/finish", post(routes::add_passkey_finish))
@@ -51,7 +53,13 @@ pub fn build_app(state: Arc<AppState>) -> Router {
             "/api/me/devices",
             get(routes::list_devices).post(routes::create_device),
         )
-        .route("/api/me/devices/{id}", delete(routes::revoke_device))
+        .route(
+            "/api/me/devices/{id}",
+            patch(routes::rename_device).delete(routes::revoke_device),
+        )
+        .route("/api/news", get(routes::get_news))
+        .route("/api/news/seen", post(routes::mark_news_seen))
+        .route("/api/feedback", post(routes::post_feedback))
         .route("/api/cli/start", post(routes::cli_start))
         .route("/api/cli/approve", post(routes::cli_approve))
         .route("/api/cli/poll", post(routes::cli_poll))
@@ -130,6 +138,18 @@ pub fn build_app(state: Arc<AppState>) -> Router {
             delete(routes::operator_revoke_invite),
         )
         .route("/api/operator/resets", post(routes::operator_create_reset))
+        .route(
+            "/api/operator/users/{username}/username",
+            patch(routes::operator_rename_user),
+        )
+        .route(
+            "/api/operator/feedback",
+            get(routes::operator_list_feedback),
+        )
+        .route(
+            "/api/operator/feedback/{id}",
+            patch(routes::operator_update_feedback).delete(routes::operator_delete_feedback),
+        )
         // Embedded Svelte SPA fallback
         .fallback(webui::serve_spa)
         .layer(RequestBodyLimitLayer::new(256 * 1024))
