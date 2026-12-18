@@ -3,6 +3,14 @@
   import { store } from "../lib/mockStore.svelte";
 
   let inviteFor = $state("");
+  let inviteErr = $state("");
+
+  let renamingUser = $state<string | null>(null);
+  let renameValue = $state("");
+  let renameErr = $state("");
+  let renameBusy = $state(false);
+
+  const openFeedbackCount = $derived(store.feedbackItems.filter((f) => !f.done).length);
 
   function formatBytes(b: number): string {
     if (b < 1024) return `${b} B`;
@@ -13,8 +21,33 @@
 
   async function onCreateInvite(e: Event) {
     e.preventDefault();
-    await store.createInvite(inviteFor || "friend");
-    inviteFor = "";
+    const clean = inviteFor.trim();
+    if (!clean) {
+      inviteErr = "Choose a recipient name before creating an invite.";
+      return;
+    }
+    inviteErr = "";
+    const ok = await store.createInvite(clean);
+    if (ok) inviteFor = "";
+  }
+
+  function startRename(username: string) {
+    renamingUser = username;
+    renameValue = username;
+    renameErr = "";
+  }
+
+  async function submitRename(currentUsername: string) {
+    if (renameBusy) return;
+    renameBusy = true;
+    renameErr = "";
+    const res = await store.renameUser(currentUsername, renameValue);
+    renameBusy = false;
+    if (res.ok) {
+      renamingUser = null;
+    } else {
+      renameErr = res.error ?? "Could not rename user.";
+    }
   }
 </script>
 
@@ -25,10 +58,23 @@
         <div class="eyebrow">Instance operations</div>
         <h1>Operator</h1>
       </div>
-      <form class="inv-form" onsubmit={onCreateInvite}>
-        <input class="field" style="width:180px;height:36px" bind:value={inviteFor} placeholder="Friend name (e.g. sami)" />
-        <button type="submit" class="btn seal">Create invite</button>
-      </form>
+      <div class="inv-wrap">
+        <form class="inv-form" onsubmit={onCreateInvite}>
+          <input
+            class="field"
+            class:err={Boolean(inviteErr)}
+            style="width:220px;height:36px"
+            required
+            bind:value={inviteFor}
+            oninput={() => (inviteErr = "")}
+            placeholder="Recipient name (required)"
+          />
+          <button type="submit" class="btn seal" disabled={!inviteFor.trim()}>Create invite</button>
+        </form>
+        {#if inviteErr}
+          <div class="inv-err" role="alert">{inviteErr}</div>
+        {/if}
+      </div>
     </div>
 
     <div class="stats-grid">
@@ -54,65 +100,148 @@
     <section class="panel">
       <div class="panel-head"><h2>Active invites</h2></div>
       <div class="tbl-wrap">
-      <table class="tbl">
-        <thead>
-          <tr><th>For</th><th>Invite link</th><th>Expires</th><th></th></tr>
-        </thead>
-        <tbody>
-          {#if store.invites.length === 0}
-            <tr><td colspan="4" style="color:var(--ash)">No pending invites.</td></tr>
-          {:else}
-            {#each store.invites as inv (inv.id)}
-              {@const url = inv.url || (inv.code ? `${window.location.origin}/invite/${inv.code}` : "Shown once at creation")}
-              <tr>
-                <td style="white-space:nowrap">{inv.forName}</td>
-                <td class="mono url-cell" title={url}>{url}</td>
-                <td class="mono" style="color:var(--ash);white-space:nowrap">{inv.expires}</td>
-                <td style="text-align:right;white-space:nowrap">
-                  <div style="display:flex;gap:6px;justify-content:flex-end">
-                    {#if inv.url || inv.code}
-                      <button class="btn xs" onclick={() => store.copy(url)}>Copy</button>
-                    {/if}
-                    <button class="btn xs danger" onclick={() => store.revokeInvite(inv.id)}>Revoke</button>
-                  </div>
-                </td>
-              </tr>
-            {/each}
-          {/if}
-        </tbody>
-      </table>
+        <table class="tbl">
+          <thead>
+            <tr><th>For</th><th>Invite link</th><th>Expires</th><th></th></tr>
+          </thead>
+          <tbody>
+            {#if store.invites.length === 0}
+              <tr><td colspan="4" style="color:var(--ash)">No pending invites.</td></tr>
+            {:else}
+              {#each store.invites as inv (inv.id)}
+                {@const url = inv.url || (inv.code ? `${window.location.origin}/invite/${inv.code}` : "Shown once at creation")}
+                <tr>
+                  <td style="white-space:nowrap">{inv.forName}</td>
+                  <td class="mono url-cell" title={url}>{url}</td>
+                  <td class="mono" style="color:var(--ash);white-space:nowrap">{inv.expires}</td>
+                  <td style="text-align:right;white-space:nowrap">
+                    <div style="display:flex;gap:6px;justify-content:flex-end">
+                      {#if inv.url || inv.code}
+                        <button class="btn xs" onclick={() => store.copy(url)}>Copy</button>
+                      {/if}
+                      <button class="btn xs danger" onclick={() => store.revokeInvite(inv.id)}>Revoke</button>
+                    </div>
+                  </td>
+                </tr>
+              {/each}
+            {/if}
+          </tbody>
+        </table>
       </div>
     </section>
 
     <section class="panel">
       <div class="panel-head"><h2>Users</h2></div>
-      <table class="tbl">
-        <thead>
-          <tr><th>Username</th><th>Role</th><th>Joined</th><th></th></tr>
-        </thead>
-        <tbody>
-          {#each store.operatorUsers as user (user.username)}
-            <tr>
-              <td class="mono">{user.username}</td>
-              <td>
-                {#if user.operator}
-                  <span class="badge seal">Operator</span>
-                {:else}
-                  User
-                {/if}
-              </td>
-              <td class="mono">{user.created}</td>
-              <td style="text-align:right">
-                {#if user.username !== store.currentUser}
-                  <button class="btn xs" onclick={() => store.createResetLink(user.username)}>
-                    Reset passkey
-                  </button>
-                {/if}
-              </td>
-            </tr>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead>
+            <tr><th>Username</th><th>Role</th><th>Joined</th><th></th></tr>
+          </thead>
+          <tbody>
+            {#each store.operatorUsers as user (user.username)}
+              <tr class:editing-row={renamingUser === user.username}>
+                <td class="mono">
+                  {#if renamingUser === user.username}
+                    <form
+                      class="rename-box"
+                      onsubmit={(e) => {
+                        e.preventDefault();
+                        void submitRename(user.username);
+                      }}
+                    >
+                      <div class="rename-row">
+                        <div class="at-mini" class:err={Boolean(renameErr)}>
+                          <span>@</span>
+                          <input
+                            bind:value={renameValue}
+                            oninput={() => (renameErr = "")}
+                            autocomplete="off"
+                            spellcheck="false"
+                            onkeydown={(e) => {
+                              if (e.key === "Escape") renamingUser = null;
+                            }}
+                          />
+                        </div>
+                        <button type="submit" class="btn xs seal" disabled={!renameValue.trim() || renameBusy}>
+                          Save
+                        </button>
+                        <button type="button" class="btn xs quiet" onclick={() => (renamingUser = null)}>
+                          Cancel
+                        </button>
+                      </div>
+                      {#if renameErr}
+                        <div class="rename-err" role="alert">{renameErr}</div>
+                      {/if}
+                    </form>
+                  {:else}
+                    @{user.username}
+                  {/if}
+                </td>
+                <td>
+                  {#if user.operator}
+                    <span class="badge seal">Operator</span>
+                  {:else}
+                    User
+                  {/if}
+                </td>
+                <td class="mono" style="white-space:nowrap">{user.created}</td>
+                <td style="text-align:right;white-space:nowrap">
+                  <div style="display:inline-flex;gap:6px">
+                    {#if renamingUser !== user.username}
+                      <button class="btn xs" onclick={() => startRename(user.username)}>Rename</button>
+                    {/if}
+                    {#if user.username !== store.currentUser}
+                      <button class="btn xs" onclick={() => store.createResetLink(user.username)}>
+                        Reset passkey
+                      </button>
+                    {/if}
+                  </div>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Feedback</h2>
+        <span class="badge" class:seal={openFeedbackCount > 0}>{openFeedbackCount} open</span>
+      </div>
+      {#if store.feedbackItems.length === 0}
+        <div class="panel-body" style="color:var(--ash);font-size:13px">No feedback submitted yet.</div>
+      {:else}
+        <div class="fb-list">
+          {#each store.feedbackItems as fb (fb.id)}
+            <div class="fb-row" class:done={fb.done}>
+              <div class="fb-main">
+                <div class="fb-top">
+                  <span
+                    class="badge"
+                    class:working={fb.kind === "idea"}
+                    class:danger={fb.kind === "bug"}
+                  >
+                    {fb.kind}
+                  </span>
+                  <span class="mono fb-user">{fb.user ? `@${fb.user}` : "unknown"}</span>
+                  <span class="fb-age">{fb.at}</span>
+                  {#if fb.done}
+                    <span class="badge live">done</span>
+                  {/if}
+                </div>
+                <div class="fb-text">{fb.text}</div>
+              </div>
+              <div class="fb-actions">
+                <button class="btn xs" onclick={() => store.toggleFeedbackDone(fb.id, !fb.done)}>
+                  {fb.done ? "Reopen" : "Mark done"}
+                </button>
+                <button class="btn xs danger" onclick={() => store.deleteFeedback(fb.id)}>Delete</button>
+              </div>
+            </div>
           {/each}
-        </tbody>
-      </table>
+        </div>
+      {/if}
     </section>
   </div>
 </div>
@@ -133,10 +262,64 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .inv-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
   .inv-form {
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  .inv-err {
+    font-size: 12px;
+    color: var(--danger);
+  }
+  .editing-row {
+    background: rgba(245, 158, 11, 0.04);
+  }
+  .rename-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .rename-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .at-mini {
+    display: flex;
+    align-items: center;
+    height: 28px;
+    width: 170px;
+    padding-left: 8px;
+    border-radius: var(--r-s);
+    border: 1px solid var(--seal-line);
+    background: var(--well);
+  }
+  .at-mini.err {
+    border-color: rgba(248, 113, 113, 0.65);
+  }
+  .at-mini span {
+    color: var(--ash);
+    font-size: 12px;
+  }
+  .at-mini input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    padding: 0 8px 0 3px;
+    font: 500 12.5px/1 var(--mono);
+    color: var(--paper);
+  }
+  .rename-err {
+    font: 400 12px/1.3 var(--sans);
+    color: var(--danger);
   }
   .stats-grid {
     display: grid;
@@ -167,9 +350,62 @@
     background: linear-gradient(90deg, var(--live), var(--seal));
     border-radius: 99px;
   }
+  .fb-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .fb-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--crease);
+  }
+  .fb-row:last-child {
+    border-bottom: 0;
+  }
+  .fb-row.done {
+    opacity: 0.58;
+  }
+  .fb-main {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .fb-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .fb-user {
+    font-size: 12.5px;
+    color: var(--paper);
+  }
+  .fb-age {
+    font-size: 12px;
+    color: var(--ash);
+  }
+  .fb-text {
+    font-size: 13.5px;
+    color: var(--silver);
+    white-space: pre-wrap;
+  }
+  .fb-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
   @media (max-width: 860px) {
     .stats-grid {
       grid-template-columns: repeat(2, 1fr);
+    }
+    .fb-row {
+      flex-direction: column;
     }
   }
 </style>

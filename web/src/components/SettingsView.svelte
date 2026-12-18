@@ -1,13 +1,36 @@
 <script lang="ts">
   import { fade, fly, scale } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
-  import { store } from "../lib/mockStore.svelte";
+  import { store, validateUsernameClient } from "../lib/mockStore.svelte";
+
+  let usernameInput = $state(store.currentUser);
+  let usernameBusy = $state(false);
+  let usernameErr = $state("");
+
+  let editingDeviceId = $state<string | null>(null);
+  let editingDeviceName = $state("");
 
   let newDeviceName = $state("");
   let showAddWebhook = $state(false);
   let whName = $state("");
   let whUrl = $state("");
   let whEvents = $state<string[]>(["inbox", "needs_approval", "ping"]);
+
+  $effect(() => {
+    usernameInput = store.currentUser;
+    usernameErr = "";
+  });
+
+  const normalizedUsername = $derived(usernameInput.trim().toLowerCase());
+  const usernameChanged = $derived(normalizedUsername !== store.currentUser);
+  const clientUsernameErr = $derived(
+    usernameChanged ? validateUsernameClient(normalizedUsername) : null
+  );
+  const sampleThread = $derived(
+    store.projects[0]?.threads[0]
+      ? `${store.projects[0].slug}/${store.projects[0].threads[0].slug}`
+      : "jobify/dutch-helper"
+  );
 
   const origin = $derived(typeof window !== "undefined" ? window.location.origin : "https://parley.hamzaalsarakbi.com");
   const displayToken = $derived(store.createdToken ?? "ply_live_9f4e2a8c7b1d0e6a3c5f9128d40b7e21");
@@ -39,6 +62,28 @@
     if (status.startsWith("2")) return "live";
     if (status.startsWith("ERR")) return "danger";
     return "neutral";
+  }
+
+  async function saveUsername(e: Event) {
+    e.preventDefault();
+    if (!usernameChanged || clientUsernameErr || usernameBusy) return;
+    usernameBusy = true;
+    usernameErr = "";
+    const res = await store.renameMe(normalizedUsername);
+    usernameBusy = false;
+    if (!res.ok) {
+      usernameErr = res.error ?? "Could not change username.";
+    }
+  }
+
+  function startRenameDevice(id: string, currentName: string) {
+    editingDeviceId = id;
+    editingDeviceName = currentName;
+  }
+
+  async function commitRenameDevice(id: string) {
+    const ok = await store.renameDevice(id, editingDeviceName);
+    if (ok) editingDeviceId = null;
   }
 
   async function openCreateToken() {
@@ -80,6 +125,57 @@
 
     <section class="panel">
       <div class="panel-head">
+        <div style="display:flex;align-items:center;gap:12px">
+          <span class="av acct-av" style="background:#f59e0b">{store.currentUser[0]?.toUpperCase() ?? "P"}</span>
+          <div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <h2>@{store.currentUser}</h2>
+              {#if store.isOperator}
+                <span class="badge seal">Operator</span>
+              {/if}
+            </div>
+            <div class="acct-sub">Usernames are unique across this instance (lowercase letters, digits, dashes).</div>
+          </div>
+        </div>
+      </div>
+
+      <form class="panel-body stack" onsubmit={saveUsername}>
+        <div class="uname-row">
+          <div class="at-input" class:err={Boolean(usernameErr || clientUsernameErr)}>
+            <span>@</span>
+            <input
+              bind:value={usernameInput}
+              oninput={() => (usernameErr = "")}
+              placeholder="your-handle"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <button
+            type="submit"
+            class="btn seal"
+            disabled={!usernameChanged || Boolean(clientUsernameErr) || usernameBusy}
+          >
+            {usernameBusy ? "Saving..." : "Save username"}
+          </button>
+        </div>
+
+        {#if usernameErr || clientUsernameErr}
+          <div class="err-msg" role="alert">{usernameErr || clientUsernameErr}</div>
+        {:else if usernameChanged}
+          <div class="acct-hint">
+            Thread addresses update automatically to <code class="mono">{normalizedUsername}/{sampleThread}</code>. Passkeys and device tokens stay valid.
+          </div>
+        {:else}
+          <div class="acct-hint">
+            Current thread prefix: <code class="mono">{store.currentUser}/{sampleThread}</code>
+          </div>
+        {/if}
+      </form>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
         <h2>Device and MCP tokens</h2>
         <button class="btn sm seal" onclick={openCreateToken}>Create MCP token</button>
       </div>
@@ -95,12 +191,40 @@
               </tr>
             {:else}
               {#each store.devices as d (d.id)}
-                <tr>
-                  <td>{d.name}</td>
+                <tr class:editing-row={editingDeviceId === d.id}>
+                  <td>
+                    {#if editingDeviceId === d.id}
+                      <form
+                        class="inline-edit"
+                        onsubmit={(e) => {
+                          e.preventDefault();
+                          void commitRenameDevice(d.id);
+                        }}
+                      >
+                        <input
+                          class="field inline-field"
+                          bind:value={editingDeviceName}
+                          maxlength="80"
+                          onkeydown={(e) => {
+                            if (e.key === "Escape") editingDeviceId = null;
+                          }}
+                        />
+                        <button type="submit" class="btn xs seal" disabled={!editingDeviceName.trim()}>Save</button>
+                        <button type="button" class="btn xs quiet" onclick={() => (editingDeviceId = null)}>Cancel</button>
+                      </form>
+                    {:else}
+                      {d.name}
+                    {/if}
+                  </td>
                   <td class="mono" style="color:var(--ash);white-space:nowrap">{d.prefix}</td>
                   <td class="mono" style="color:var(--silver);white-space:nowrap">{d.lastUsed}</td>
                   <td style="text-align:right;white-space:nowrap">
-                    <button class="btn xs danger" onclick={() => store.revokeDevice(d.id)}>Revoke</button>
+                    <div style="display:inline-flex;gap:6px">
+                      {#if editingDeviceId !== d.id}
+                        <button class="btn xs" onclick={() => startRenameDevice(d.id, d.name)}>Rename</button>
+                      {/if}
+                      <button class="btn xs danger" onclick={() => store.revokeDevice(d.id)}>Revoke</button>
+                    </div>
                   </td>
                 </tr>
               {/each}
@@ -286,6 +410,81 @@
   }
   .tbl-wrap {
     overflow-x: auto;
+  }
+  .acct-av {
+    width: 36px;
+    height: 36px;
+    font-size: 14px;
+  }
+  .acct-sub {
+    font-size: 12.5px;
+    color: var(--ash);
+    margin-top: 2px;
+  }
+  .uname-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: 460px;
+  }
+  .at-input {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    height: 36px;
+    padding-left: 11px;
+    border-radius: var(--r-s);
+    border: 1px solid var(--crease-2);
+    background: var(--well);
+    transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
+  }
+  .at-input:focus-within {
+    border-color: var(--seal-line);
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.12);
+  }
+  .at-input.err {
+    border-color: rgba(248, 113, 113, 0.65);
+    box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.12);
+  }
+  .at-input span {
+    color: var(--ash);
+    font: 500 13px/1 var(--mono);
+  }
+  .at-input input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    padding: 0 10px 0 4px;
+    font: 500 13px/1 var(--mono);
+    color: var(--paper);
+  }
+  .acct-hint {
+    font-size: 12.5px;
+    color: var(--ash);
+  }
+  .acct-hint code {
+    color: var(--seal-bright);
+    font-size: 12px;
+  }
+  .err-msg {
+    font-size: 12.5px;
+    color: var(--danger);
+  }
+  .editing-row {
+    background: rgba(245, 158, 11, 0.04);
+  }
+  .inline-edit {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .inline-field {
+    height: 28px;
+    width: min(260px, 50vw);
+    font-size: 13px;
+    padding: 0 9px;
   }
   .wh-grid {
     display: grid;

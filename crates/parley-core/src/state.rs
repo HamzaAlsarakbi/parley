@@ -87,7 +87,7 @@ pub fn resolve_autonomy(
         .unwrap_or((AutonomyMode::Approve, DEFAULT_MAX_TURNS));
     EffectiveAutonomy {
         mode,
-        max_turns: max_turns.clamp(1, 20),
+        max_turns: max_turns.clamp(0, 20),
     }
 }
 

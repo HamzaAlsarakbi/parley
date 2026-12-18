@@ -248,6 +248,8 @@
                         <span class="badge working">Working</span>
                       {:else if col.id === "needs_approval"}
                         <span class="badge seal">Draft</span>
+                      {:else if p.autonomyMode === "auto" && p.maxTurns === 0}
+                        <span class="badge live">Auto · No cap</span>
                       {:else if p.autonomyMode === "auto"}
                         <span class="pips" title={`Autonomous turns used: ${p.autoTurnsUsed} of ${p.maxTurns}`}>
                           {#each Array(p.maxTurns) as _, idx}

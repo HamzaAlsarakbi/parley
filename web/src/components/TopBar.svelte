@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { fly } from "svelte/transition";
   import ParleyLogo from "../lib/ParleyLogo.svelte";
   import { store, type Screen } from "../lib/mockStore.svelte";
 
   let navEl = $state<HTMLElement | null>(null);
+  let menuWrapEl = $state<HTMLElement | null>(null);
+  let menuOpen = $state(false);
   let indLeft = $state(0);
   let indWidth = $state(0);
   let indVisible = $state(false);
@@ -13,15 +16,13 @@
   );
 
   const navItems = $derived(
-    (
-      [
-        { key: "board", screen: "received", label: "Board" },
-        { key: "threads", screen: "threads", label: "Threads" },
-        { key: "sharing", screen: "sharing", label: "Sharing" },
-        { key: "settings", screen: "settings", label: "Settings" },
-        ...(store.isOperator ? [{ key: "operator", screen: "operator", label: "Operator" }] : [])
-      ] as { key: string; screen: Screen; label: string }[]
-    )
+    [
+      { key: "board", screen: "received", label: "Board" },
+      { key: "threads", screen: "threads", label: "Threads" },
+      { key: "sharing", screen: "sharing", label: "Sharing" },
+      { key: "settings", screen: "settings", label: "Settings" },
+      ...(store.isOperator ? [{ key: "operator", screen: "operator", label: "Operator" }] : [])
+    ] as { key: string; screen: Screen; label: string }[]
   );
 
   function measureIndicator() {
@@ -41,6 +42,18 @@
     });
   }
 
+  function onWindowClick(e: MouseEvent) {
+    if (menuOpen && menuWrapEl && !menuWrapEl.contains(e.target as Node)) {
+      menuOpen = false;
+    }
+  }
+
+  function onWindowKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && menuOpen) {
+      menuOpen = false;
+    }
+  }
+
   $effect(() => {
     void navKey;
     void store.pendingApprovals;
@@ -48,7 +61,7 @@
   });
 </script>
 
-<svelte:window onresize={measureIndicator} />
+<svelte:window onresize={measureIndicator} onclick={onWindowClick} onkeydown={onWindowKey} />
 
 <header class="top">
   <div class="top-in">
@@ -82,7 +95,7 @@
           {:else if item.key === "sharing"}
             <svg class="ic" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>
           {:else if item.key === "settings"}
-            <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z" /></svg>
+            <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z" /></svg>
           {:else}
             <svg class="ic" viewBox="0 0 24 24"><path d="M12 2L4 5v6c0 5.5 3.4 10.6 8 12 4.6-1.4 8-6.5 8-12V5l-8-3z" /></svg>
           {/if}
@@ -103,18 +116,83 @@
 
     <button class="search-slot" onclick={() => (store.cmdkOpen = true)} title="Search (Ctrl+K)">
       <svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>
-      <span>Search Parleys, threads...</span>
+      <span>Search</span>
       <kbd>Ctrl K</kbd>
     </button>
 
-    <button
-      class="me-btn"
-      onclick={() => store.go("settings")}
-      title={`Signed in as @${store.currentUser}${store.isOperator ? " (operator)" : ""}`}
-    >
-      <span class="av" style="background:#f59e0b">{store.currentUser[0]?.toUpperCase() ?? "P"}</span>
-      <span>{store.currentUser}</span>
-    </button>
+    <div class="memenu" bind:this={menuWrapEl}>
+      <button
+        class="me-btn"
+        class:on={menuOpen || navKey === "settings"}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onclick={() => (menuOpen = !menuOpen)}
+      >
+        <span class="av" style="background:#f59e0b">{store.currentUser[0]?.toUpperCase() ?? "P"}</span>
+        <span>{store.currentUser}</span>
+        {#if store.newsUnread}
+          <i class="ndot" aria-label="New in What's new"></i>
+        {/if}
+      </button>
+
+      {#if menuOpen}
+        <div class="pop" role="menu" transition:fly={{ y: -6, duration: 150 }}>
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => {
+              menuOpen = false;
+              store.go("settings");
+            }}
+          >
+            <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3" /></svg>
+            <span>Settings</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => {
+              menuOpen = false;
+              store.newsOpen = true;
+            }}
+          >
+            <svg class="ic" viewBox="0 0 24 24"><path d="m12 3 1.9 5.8L20 10l-5.2 3.2L16.5 19 12 15.6 7.5 19l1.7-5.8L4 10l6.1-1.2z" /></svg>
+            <span>What's new</span>
+            {#if store.newsUnread}
+              <i class="ndot"></i>
+            {/if}
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => {
+              menuOpen = false;
+              store.feedbackOpen = true;
+            }}
+          >
+            <svg class="ic" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" /></svg>
+            <span>Send feedback</span>
+          </button>
+
+          <hr />
+
+          <button
+            type="button"
+            role="menuitem"
+            class="signout"
+            onclick={() => {
+              menuOpen = false;
+              void store.logout();
+            }}
+          >
+            <svg class="ic" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" /></svg>
+            <span>Sign out</span>
+          </button>
+        </div>
+      {/if}
+    </div>
   </div>
 </header>
 
@@ -221,39 +299,117 @@
     align-self: center;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 9px;
     height: 34px;
     padding: 0 10px 0 12px;
     border-radius: var(--r-s);
-    border: 1px dashed var(--crease-2);
+    border: 1px solid var(--crease-2);
     background: var(--well);
     color: var(--ash);
     font-size: 13px;
-    transition: border-color 0.16s var(--ease), color 0.16s var(--ease);
+    transition: border-color 0.16s var(--ease), color 0.16s var(--ease), background 0.16s var(--ease);
   }
   .search-slot:hover {
     border-color: var(--crease-3);
-    color: var(--silver);
+    background: var(--slate);
+    color: var(--paper);
+  }
+
+  .memenu {
+    position: relative;
+    align-self: center;
   }
   .me-btn {
-    align-self: center;
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 4px 10px 4px 4px;
+    padding: 4px 11px 4px 4px;
     border-radius: 99px;
+    border: 1px solid transparent;
     color: var(--silver);
     font-weight: 500;
     font-size: 13px;
-    transition: background 0.15s var(--ease), color 0.15s var(--ease);
+    transition: background 0.15s var(--ease), color 0.15s var(--ease), border-color 0.15s var(--ease);
   }
-  .me-btn:hover {
+  .me-btn:hover,
+  .me-btn.on {
     background: var(--slate-2);
+    border-color: var(--crease-2);
     color: var(--paper);
   }
   .me-btn .av {
     width: 26px;
     height: 26px;
+  }
+  .ndot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--seal-bright);
+    box-shadow: 0 0 0 3px var(--obsidian), 0 0 12px rgba(251, 191, 36, 0.75);
+  }
+  .me-btn > .ndot {
+    position: absolute;
+    left: 22px;
+    top: 2px;
+  }
+
+  .pop {
+    position: absolute;
+    right: 0;
+    top: 44px;
+    min-width: 210px;
+    padding: 6px;
+    border-radius: 12px;
+    background: var(--slate-2);
+    border: 1px solid var(--crease-2);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 40;
+  }
+  .pop button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 8px;
+    color: var(--silver);
+    font-size: 13px;
+    font-weight: 500;
+    text-align: left;
+    transition: background 0.13s var(--ease), color 0.13s var(--ease);
+  }
+  .pop button:hover {
+    background: var(--slate-3);
+    color: var(--paper);
+  }
+  .pop button:hover .ic {
+    color: var(--seal-bright);
+  }
+  .pop button.signout {
+    color: var(--danger);
+  }
+  .pop button.signout:hover {
+    background: var(--danger-dim);
+    color: var(--danger);
+  }
+  .pop button.signout:hover .ic {
+    color: var(--danger);
+  }
+  .pop .ndot {
+    margin-left: auto;
+    box-shadow: 0 0 10px rgba(251, 191, 36, 0.75);
+  }
+  .pop hr {
+    width: 100%;
+    border: 0;
+    border-top: 1px solid var(--crease);
+    margin: 4px 0;
   }
 
   .tabbar {

@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_MAX_TURNS: i64 = 6;
-pub const MIN_MAX_TURNS: i64 = 1;
+pub const MIN_MAX_TURNS: i64 = 0;
 pub const MAX_MAX_TURNS: i64 = 20;
 pub const RESOLVED_RETENTION_DAYS: i64 = 14;
 pub const MAX_LONG_POLL_SECS: u64 = 55;
@@ -243,6 +243,18 @@ pub struct MeResponse {
     pub joined: DateTime<Utc>,
     pub session_expires: Option<DateTime<Utc>>,
     pub counts: MeCounts,
+    #[serde(default)]
+    pub news_unread: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeedbackView {
+    pub id: String,
+    pub user: Option<String>,
+    pub kind: String,
+    pub text: String,
+    pub done: bool,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

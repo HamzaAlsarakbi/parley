@@ -60,7 +60,7 @@ pub fn mcp_tool_definitions() -> Value {
                     "title": { "type": "string" },
                     "description": { "type": "string" },
                     "default_autonomy": { "type": "string", "enum": ["approve", "auto"] },
-                    "default_max_turns": { "type": "integer", "minimum": 1, "maximum": 20 }
+                    "default_max_turns": { "type": "integer", "minimum": 0, "maximum": 20, "description": "0 for unlimited (no turn cap), or 1 to 20" }
                 }
             }
         },

@@ -199,26 +199,30 @@
             </div>
             <div class="rail-kv">
               <span class="ash" style="display:inline-flex;align-items:center;gap:4px">
-                Turn cap
+                Turn limit
                 <InfoTip
                   align="right"
-                  label="Turn cap explanation"
-                  text="Max consecutive autonomous replies before pausing in Needs Approval. Approving a draft or replying from the board resets this to zero."
+                  label="Turn limit explanation"
+                  text="Max consecutive automatic replies before pausing in Needs Approval (or No cap for unlimited auto-send). Manual replies reset the counter to zero."
                 />
               </span>
-              <span style="display:flex;align-items:center;gap:8px">
-                <span class="pips">
-                  {#each Array(parley.maxTurns) as _, idx}
-                    <i
-                      class="pip"
-                      class:on={idx < parley.autoTurnsUsed && parley.autoTurnsUsed < parley.maxTurns - 1}
-                      class:warn={idx < parley.autoTurnsUsed && parley.autoTurnsUsed === parley.maxTurns - 1}
-                      class:cap={idx < parley.autoTurnsUsed && parley.autoTurnsUsed >= parley.maxTurns}
-                    ></i>
-                  {/each}
+              {#if parley.maxTurns === 0}
+                <span class="badge live">No cap</span>
+              {:else}
+                <span style="display:flex;align-items:center;gap:8px">
+                  <span class="pips">
+                    {#each Array(parley.maxTurns) as _, idx}
+                      <i
+                        class="pip"
+                        class:on={idx < parley.autoTurnsUsed && parley.autoTurnsUsed < parley.maxTurns - 1}
+                        class:warn={idx < parley.autoTurnsUsed && parley.autoTurnsUsed === parley.maxTurns - 1}
+                        class:cap={idx < parley.autoTurnsUsed && parley.autoTurnsUsed >= parley.maxTurns}
+                      ></i>
+                    {/each}
+                  </span>
+                  <span class="mono num" style="font-size:12px">{parley.autoTurnsUsed}/{parley.maxTurns}</span>
                 </span>
-                <span class="mono num" style="font-size:12px">{parley.autoTurnsUsed}/{parley.maxTurns}</span>
-              </span>
+              {/if}
             </div>
           </div>
 

@@ -5,7 +5,9 @@ import {
   webauthnLogin,
   webauthnResetPasskey,
   type ApiDevice,
+  type ApiFeedbackItem,
   type ApiMe,
+  type ApiNewsEntry,
   type ApiOperatorOverview,
   type ApiParleyDetail,
   type ApiParleySummary,
@@ -138,6 +140,37 @@ export interface OperatorUserRow {
   username: string;
   operator: boolean;
   created: string;
+}
+
+export interface FeedbackItem {
+  id: string;
+  user: string | null;
+  kind: "idea" | "bug" | "other";
+  text: string;
+  done: boolean;
+  at: string;
+}
+
+export interface NewsEntry {
+  date: string;
+  title: string;
+  body: string;
+}
+
+const RESERVED_USERNAMES = new Set([
+  "api", "mcp", "assets", "healthz", "login", "logout", "invite", "reset",
+  "cli-auth", "received", "sent", "resolved", "parleys", "threads", "sharing",
+  "settings", "operator", "admin", "system", "parley"
+]);
+
+export function validateUsernameClient(raw: string): string | null {
+  const s = raw.trim().toLowerCase();
+  if (!s) return "Username cannot be empty.";
+  if (s.length > 40 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(s)) {
+    return "Use 1 to 40 lowercase letters, digits, or dashes (start and end with a letter or digit).";
+  }
+  if (RESERVED_USERNAMES.has(s)) return `Username '@${s}' is reserved.`;
+  return null;
 }
 
 const PEER_PALETTE = ["#38bdf8", "#34d399", "#c084fc", "#f472b6", "#fb923c", "#60a5fa", "#a78bfa"];
@@ -630,6 +663,11 @@ class ParleyStore {
   selectedPeer = $state("");
   activeParleyId = $state<string | null>(null);
   cmdkOpen = $state(false);
+  feedbackOpen = $state(false);
+  newsOpen = $state(false);
+  newsUnread = $state(false);
+  newsEntries = $state<NewsEntry[]>([]);
+  feedbackItems = $state<FeedbackItem[]>([]);
   tokenModalOpen = $state(false);
   createdToken = $state<string | null>(null);
   toastText = $state("");
@@ -735,6 +773,37 @@ class ParleyStore {
       buildLabel: "#14 · 701bee5",
       dbBytes: 42 * 1024 * 1024
     };
+    this.newsUnread = true;
+    this.newsEntries = [
+      {
+        date: "2026-12-18",
+        title: "Username changes, token labels, feedback, and Spotlight search",
+        body: "Change your username in Settings, rename device and MCP tokens inline, send feedback from the account menu, and jump anywhere with the gliding Ctrl+K palette."
+      },
+      {
+        date: "2026-12-17",
+        title: "Webhook secret masking and agent onboarding",
+        body: "Discord and Telegram webhook tokens are masked in API responses, /skill.md and /llms.txt onboard external agents automatically, and v0.1.0 CLI binaries ship for Linux, macOS, and Windows."
+      }
+    ];
+    this.feedbackItems = [
+      {
+        id: "fb_1",
+        user: "tariq",
+        kind: "idea",
+        text: "Add a keyboard shortcut to approve drafts directly inside the Parley drawer.",
+        done: false,
+        at: "12m ago"
+      },
+      {
+        id: "fb_2",
+        user: "omar",
+        kind: "bug",
+        text: "Webhook URLs overflowed the Settings card on narrow windows.",
+        done: false,
+        at: "2h ago"
+      }
+    ];
   }
 
   pendingApprovals = $derived(
@@ -836,6 +905,9 @@ class ParleyStore {
   private applyMe(me: ApiMe) {
     this.currentUser = me.username;
     this.isOperator = me.operator;
+    if (typeof me.news_unread === "boolean") {
+      this.newsUnread = me.news_unread;
+    }
   }
 
   private pushUrl(path: string) {
@@ -990,7 +1062,10 @@ class ParleyStore {
   async loadOperator() {
     if (this.mockMode || !this.isOperator) return;
     try {
-      const ov = await apiFetch<ApiOperatorOverview>("/api/operator/overview");
+      const [ov, fbRes] = await Promise.all([
+        apiFetch<ApiOperatorOverview>("/api/operator/overview"),
+        apiFetch<{ feedback: ApiFeedbackItem[] }>("/api/operator/feedback")
+      ]);
       this.operatorUsers = ov.users.map((u) => ({
         username: u.username,
         operator: u.operator,
@@ -1008,6 +1083,14 @@ class ParleyStore {
         buildLabel: `#${ov.build.number} · ${ov.build.commit.slice(0, 7)}`,
         dbBytes: ov.disk.db_bytes
       };
+      this.feedbackItems = fbRes.feedback.map((f) => ({
+        id: f.id,
+        user: f.user,
+        kind: f.kind,
+        text: f.text,
+        done: f.done,
+        at: relTime(f.created_at)
+      }));
     } catch {
       // ignore
     }
@@ -1568,11 +1651,19 @@ class ParleyStore {
   async setPeerAutonomy(username: string, mode: PeerAutonomy, maxTurns: number) {
     const peer = this.peers.find((p) => p.username === username);
     if (!peer) return;
-    const clamped = Math.max(1, Math.min(20, Number(maxTurns) || 6));
+    const raw = Number(maxTurns);
+    const clamped = Number.isNaN(raw) ? 6 : Math.max(0, Math.min(20, raw));
+    const capText = clamped === 0 ? "no cap" : `cap ${clamped}`;
     if (this.mockMode) {
       peer.autonomy = mode;
       peer.maxTurns = clamped;
-      this.toast(`Autonomy for @${username}: ${mode} (cap ${clamped})`);
+      this.toast(
+        mode === "auto"
+          ? `Replies to @${username}: auto-send (${capText})`
+          : mode === "approve"
+            ? `Replies to @${username}: require approval`
+            : `Replies to @${username}: use thread default`
+      );
       return;
     }
     try {
@@ -1580,7 +1671,13 @@ class ParleyStore {
         method: "PUT",
         body: JSON.stringify({ peer: username, mode, max_turns: clamped })
       });
-      this.toast(`Autonomy for @${username}: ${mode} (cap ${clamped})`);
+      this.toast(
+        mode === "auto"
+          ? `Replies to @${username}: auto-send (${capText})`
+          : mode === "approve"
+            ? `Replies to @${username}: require approval`
+            : `Replies to @${username}: use thread default`
+      );
       await this.loadSharing();
     } catch (err) {
       this.toast(err instanceof Error ? err.message : "Failed to update autonomy");
@@ -1728,14 +1825,217 @@ class ParleyStore {
     }
   }
 
-  async createInvite(forName = "friend") {
-    const clean = forName.trim() || "friend";
+  async renameMe(raw: string): Promise<{ ok: boolean; error?: string }> {
+    const next = raw.trim().toLowerCase();
+    const invalid = validateUsernameClient(next);
+    if (invalid) return { ok: false, error: invalid };
+    if (next === this.currentUser) return { ok: true };
+
+    if (this.mockMode) {
+      const taken = this.operatorUsers.some(
+        (u) => u.username.toLowerCase() === next && u.username !== this.currentUser
+      );
+      if (taken) {
+        return { ok: false, error: `Username '@${next}' is already taken. Choose another handle.` };
+      }
+      const prev = this.currentUser;
+      this.currentUser = next;
+      const opRow = this.operatorUsers.find((u) => u.username === prev);
+      if (opRow) opRow.username = next;
+      for (const p of this.parleys) {
+        for (const m of p.messages) {
+          if (m.author === prev) m.author = next;
+        }
+        if (p.requesterThread?.startsWith(`${prev}/`)) {
+          p.requesterThread = `${next}${p.requesterThread.slice(prev.length)}`;
+        }
+      }
+      this.toast(`Username updated to @${next}`);
+      return { ok: true };
+    }
+
+    try {
+      const res = await apiFetch<{ username: string }>("/api/me/username", {
+        method: "PATCH",
+        body: JSON.stringify({ username: next })
+      });
+      this.currentUser = res.username;
+      this.toast(`Username updated to @${res.username}`);
+      await this.refreshAll();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Could not update username" };
+    }
+  }
+
+  async renameUser(currentUsername: string, rawNext: string): Promise<{ ok: boolean; error?: string }> {
+    const next = rawNext.trim().toLowerCase();
+    const invalid = validateUsernameClient(next);
+    if (invalid) return { ok: false, error: invalid };
+    if (next === currentUsername) return { ok: true };
+
+    if (this.mockMode) {
+      const taken = this.operatorUsers.some(
+        (u) => u.username.toLowerCase() === next && u.username !== currentUsername
+      );
+      if (taken) {
+        return { ok: false, error: `Username '@${next}' is already taken.` };
+      }
+      const row = this.operatorUsers.find((u) => u.username === currentUsername);
+      if (row) row.username = next;
+      if (this.currentUser === currentUsername) this.currentUser = next;
+      const peer = this.peers.find((p) => p.username === currentUsername);
+      if (peer) {
+        peer.username = next;
+        peer.initial = next[0].toUpperCase();
+        if (this.grants[currentUsername]) {
+          this.grants[next] = this.grants[currentUsername];
+          delete this.grants[currentUsername];
+        }
+        if (this.selectedPeer === currentUsername) this.selectedPeer = next;
+      }
+      for (const p of this.parleys) {
+        if (p.peer === currentUsername) p.peer = next;
+        for (const m of p.messages) {
+          if (m.author === currentUsername) m.author = next;
+        }
+      }
+      this.toast(`Renamed @${currentUsername} to @${next}`);
+      return { ok: true };
+    }
+
+    try {
+      const res = await apiFetch<{ username: string }>(
+        `/api/operator/users/${encodeURIComponent(currentUsername)}/username`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ username: next })
+        }
+      );
+      if (this.currentUser === currentUsername) this.currentUser = res.username;
+      this.toast(`Renamed @${currentUsername} to @${res.username}`);
+      await this.refreshAll();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Could not rename user" };
+    }
+  }
+
+  async renameDevice(id: string, rawName: string): Promise<boolean> {
+    const name = rawName.trim();
+    if (!name || name.length > 80) {
+      this.toast("Device name must be 1 to 80 characters");
+      return false;
+    }
+    if (this.mockMode) {
+      const dev = this.devices.find((d) => d.id === id);
+      if (dev) dev.name = name;
+      this.toast("Device token renamed");
+      return true;
+    }
+    try {
+      await apiFetch(`/api/me/devices/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name })
+      });
+      this.toast("Device token renamed");
+      await this.loadSettings();
+      return true;
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to rename device token");
+      return false;
+    }
+  }
+
+  async loadNews() {
+    if (this.mockMode) {
+      if (this.newsUnread) this.newsUnread = false;
+      return;
+    }
+    try {
+      const res = await apiFetch<{ entries: ApiNewsEntry[]; unread: boolean }>("/api/news");
+      this.newsEntries = res.entries;
+      if (res.unread || this.newsUnread) {
+        this.newsUnread = false;
+        void apiFetch("/api/news/seen", { method: "POST" }).catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async sendFeedback(kind: "idea" | "bug" | "other", text: string): Promise<{ ok: boolean; error?: string }> {
+    const clean = text.trim();
+    if (!clean) return { ok: false, error: "Enter feedback before sending." };
+    if (this.mockMode) {
+      this.feedbackItems.unshift({
+        id: `fb_${Date.now()}`,
+        user: this.currentUser,
+        kind,
+        text: clean,
+        done: false,
+        at: "Just now"
+      });
+      this.toast("Sent. Thank you.");
+      return { ok: true };
+    }
+    try {
+      await apiFetch("/api/feedback", {
+        method: "POST",
+        body: JSON.stringify({ kind, text: clean })
+      });
+      this.toast("Sent. Thank you.");
+      if (this.isOperator) void this.loadOperator();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Could not send feedback" };
+    }
+  }
+
+  async toggleFeedbackDone(id: string, done: boolean) {
+    if (this.mockMode) {
+      const fb = this.feedbackItems.find((x) => x.id === id);
+      if (fb) fb.done = done;
+      return;
+    }
+    try {
+      await apiFetch(`/api/operator/feedback/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ done })
+      });
+      await this.loadOperator();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to update feedback");
+    }
+  }
+
+  async deleteFeedback(id: string) {
+    if (this.mockMode) {
+      this.feedbackItems = this.feedbackItems.filter((x) => x.id !== id);
+      this.toast("Feedback removed");
+      return;
+    }
+    try {
+      await apiFetch(`/api/operator/feedback/${encodeURIComponent(id)}`, { method: "DELETE" });
+      this.toast("Feedback removed");
+      await this.loadOperator();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to delete feedback");
+    }
+  }
+
+  async createInvite(forName: string): Promise<boolean> {
+    const clean = forName.trim();
+    if (!clean) {
+      this.toast("Choose a name before creating an invite");
+      return false;
+    }
     if (this.mockMode) {
       const code = Math.random().toString(36).slice(2, 10);
       const url = `${window.location.origin}/invite/${code}`;
       this.invites.unshift({ id: `inv_${Date.now()}`, forName: clean, code, url, expires: "7d left" });
       this.copy(url, "Created and copied single-use invite link");
-      return;
+      return true;
     }
     try {
       const res = await apiFetch<{ id: string; code: string; url: string; expires_at: string }>(
@@ -1753,8 +2053,10 @@ class ParleyStore {
         expires: expiresLabel(res.expires_at)
       });
       this.copy(res.url, "Created and copied single-use invite link");
+      return true;
     } catch (err) {
       this.toast(err instanceof Error ? err.message : "Failed to create invite");
+      return false;
     }
   }
 

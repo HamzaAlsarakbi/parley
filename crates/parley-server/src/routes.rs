@@ -5,6 +5,7 @@ use crate::auth::{
 use crate::db::random_token;
 use crate::error::{ApiError, ApiResult};
 use crate::events::BusEvent;
+use crate::news;
 use crate::ssrf::{mask_webhook_url, send_metadata_webhook, validate_webhook_url};
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -214,7 +215,16 @@ pub async fn invite_finish(
         .webauthn
         .finish_passkey_registration(&cred, &reg)
         .map_err(|_| ApiError::bad_request("Passkey attestation failed"))?;
-    let user = state.db.create_user(&username, is_operator)?;
+    let user = match state.db.create_user_checked(&username, is_operator)? {
+        Ok(u) => u,
+        Err("username_taken") => {
+            return Err(ApiError::Conflict(
+                "username_taken",
+                format!("Username '{username}' is already taken"),
+            ));
+        }
+        Err(other) => return Err(ApiError::Internal(anyhow::anyhow!(other))),
+    };
     let cred_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sk.cred_id().as_ref());
     let pk_json = serde_json::to_string(&sk).unwrap_or_default();
     state
@@ -323,13 +333,49 @@ pub async fn get_me(
     auth: AuthUser,
 ) -> ApiResult<Json<MeResponse>> {
     let counts = state.db.get_me_counts(&auth.user.id)?;
+    let seen = state.db.get_news_seen(&auth.user.id)?;
     Ok(Json(MeResponse {
         username: auth.user.username,
         operator: auth.user.operator,
         joined: auth.user.created_at,
         session_expires: auth.session_expires,
         counts,
+        news_unread: news::is_unread(seen.as_deref()),
     }))
+}
+
+#[derive(Deserialize)]
+pub struct RenameUsernameReq {
+    pub username: String,
+}
+
+pub async fn rename_me(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Json(req): Json<RenameUsernameReq>,
+) -> ApiResult<Json<Value>> {
+    let next = req.username.trim().to_ascii_lowercase();
+    validate_username(&next)?;
+    if next == auth.user.username {
+        return Ok(Json(json!({ "username": auth.user.username })));
+    }
+    match state.db.rename_user(&auth.user.id, &next)? {
+        Ok(updated) => {
+            state.db.write_audit(
+                Some(&auth.user.id),
+                "user.renamed",
+                "user",
+                &auth.user.id,
+                json!({ "from": auth.user.username, "to": updated.username }),
+            );
+            Ok(Json(json!({ "username": updated.username })))
+        }
+        Err("username_taken") => Err(ApiError::Conflict(
+            "username_taken",
+            format!("Username '@{next}' is already taken"),
+        )),
+        Err(_) => Err(ApiError::NotFound("User not found".into())),
+    }
 }
 
 pub async fn list_passkeys(
@@ -457,6 +503,30 @@ pub async fn create_device(
     ))
 }
 
+#[derive(Deserialize)]
+pub struct RenameDeviceReq {
+    pub name: String,
+}
+
+pub async fn rename_device(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<RenameDeviceReq>,
+) -> ApiResult<Json<Value>> {
+    let name = req.name.trim();
+    if name.is_empty() || name.len() > 80 {
+        return Err(ApiError::bad_request(
+            "Device name must be 1 to 80 characters",
+        ));
+    }
+    if state.db.rename_device(&auth.user.id, &id, name)? {
+        Ok(Json(json!({ "ok": true, "name": name })))
+    } else {
+        Err(ApiError::NotFound("Device token not found".into()))
+    }
+}
+
 pub async fn revoke_device(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -467,6 +537,63 @@ pub async fn revoke_device(
     } else {
         Err(ApiError::NotFound("Device token not found".into()))
     }
+}
+
+pub async fn get_news(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let seen = state.db.get_news_seen(&auth.user.id)?;
+    Ok(Json(json!({
+        "entries": news::ENTRIES,
+        "unread": news::is_unread(seen.as_deref())
+    })))
+}
+
+pub async fn mark_news_seen(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+) -> ApiResult<Json<Value>> {
+    state
+        .db
+        .mark_news_seen(&auth.user.id, news::latest_date())?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct FeedbackReq {
+    pub kind: String,
+    pub text: String,
+}
+
+pub async fn post_feedback(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Json(req): Json<FeedbackReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    if !state.limiter.check(
+        &format!("feedback:{}", auth.user.id),
+        10,
+        Duration::from_secs(3600),
+    ) {
+        return Err(ApiError::RateLimited);
+    }
+    let kind = req.kind.trim().to_ascii_lowercase();
+    if !matches!(kind.as_str(), "idea" | "bug" | "other") {
+        return Err(ApiError::unprocessable(
+            "bad_kind",
+            "Feedback kind must be idea, bug, or other",
+        ));
+    }
+    let text = req.text.trim();
+    if text.is_empty() || text.chars().count() > 1000 {
+        return Err(ApiError::unprocessable(
+            "bad_text",
+            "Feedback must be 1 to 1,000 characters",
+        ));
+    }
+    let id = state.db.add_feedback(&auth.user.id, &kind, text)?;
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "id": id }))))
 }
 
 #[derive(Deserialize)]
@@ -1650,6 +1777,78 @@ pub async fn operator_create_reset(
         StatusCode::CREATED,
         Json(json!({ "id": id, "code": code, "url": url, "expires_at": expires_at })),
     ))
+}
+
+pub async fn operator_rename_user(
+    State(state): State<Arc<AppState>>,
+    OperatorUser(auth): OperatorUser,
+    Path(current_username): Path<String>,
+    Json(req): Json<RenameUsernameReq>,
+) -> ApiResult<Json<Value>> {
+    let target = state
+        .db
+        .get_user_by_username(&current_username)?
+        .ok_or_else(|| ApiError::NotFound("User not found".into()))?;
+    let next = req.username.trim().to_ascii_lowercase();
+    validate_username(&next)?;
+    if next == target.username {
+        return Ok(Json(json!({ "username": target.username })));
+    }
+    match state.db.rename_user(&target.id, &next)? {
+        Ok(updated) => {
+            state.db.write_audit(
+                Some(&auth.user.id),
+                "operator.user_renamed",
+                "user",
+                &target.id,
+                json!({ "from": target.username, "to": updated.username }),
+            );
+            Ok(Json(json!({ "username": updated.username })))
+        }
+        Err("username_taken") => Err(ApiError::Conflict(
+            "username_taken",
+            format!("Username '@{next}' is already taken"),
+        )),
+        Err(_) => Err(ApiError::NotFound("User not found".into())),
+    }
+}
+
+pub async fn operator_list_feedback(
+    State(state): State<Arc<AppState>>,
+    OperatorUser(_auth): OperatorUser,
+) -> ApiResult<Json<Value>> {
+    let feedback = state.db.list_feedback()?;
+    Ok(Json(json!({ "feedback": feedback })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateFeedbackReq {
+    pub done: bool,
+}
+
+pub async fn operator_update_feedback(
+    State(state): State<Arc<AppState>>,
+    OperatorUser(_auth): OperatorUser,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateFeedbackReq>,
+) -> ApiResult<Json<Value>> {
+    if state.db.set_feedback_done(&id, req.done)? {
+        Ok(Json(json!({ "ok": true })))
+    } else {
+        Err(ApiError::NotFound("Feedback item not found".into()))
+    }
+}
+
+pub async fn operator_delete_feedback(
+    State(state): State<Arc<AppState>>,
+    OperatorUser(_auth): OperatorUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    if state.db.delete_feedback(&id)? {
+        Ok(Json(json!({ "ok": true })))
+    } else {
+        Err(ApiError::NotFound("Feedback item not found".into()))
+    }
 }
 
 pub async fn install_sh() -> Response {

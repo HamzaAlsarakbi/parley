@@ -215,12 +215,28 @@ export interface ApiMe {
   operator: boolean;
   joined: string;
   session_expires: string | null;
+  news_unread?: boolean;
   counts: {
     inbox: number;
     needs_approval: number;
     needs_follow_up: number;
     resolved: number;
   };
+}
+
+export interface ApiNewsEntry {
+  date: string;
+  title: string;
+  body: string;
+}
+
+export interface ApiFeedbackItem {
+  id: string;
+  user: string | null;
+  kind: "idea" | "bug" | "other";
+  text: string;
+  done: boolean;
+  created_at: string;
 }
 
 export interface ApiThread {

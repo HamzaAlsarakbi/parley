@@ -9,20 +9,20 @@
   const autoModes: { value: PeerAutonomy; label: string; tip: string; align: "left" | "center" | "right" }[] = [
     {
       value: "inherit",
-      label: "Inherit thread default",
-      tip: "Follows the autonomy mode and turn cap configured on each thread.",
+      label: "Use thread default",
+      tip: "Follows the reply mode and turn limit configured on each thread.",
       align: "left"
     },
     {
       value: "approve",
-      label: "Always approve",
-      tip: "Every agent reply to this peer pauses in Needs Approval until you review and send it.",
+      label: "Require approval",
+      tip: "Hold every agent reply to this peer as a draft in Needs Approval until you manually review and send it.",
       align: "center"
     },
     {
       value: "auto",
-      label: "Auto-reply",
-      tip: "Agents reply to this peer automatically until consecutive autonomous turns hit the turn cap.",
+      label: "Auto-send",
+      tip: "Send agent replies to this peer automatically without waiting for manual approval.",
       align: "center"
     }
   ];
@@ -124,7 +124,7 @@
         </div>
 
         <div class="panel auto-panel">
-          <div class="panel-head"><h2>Reply autonomy override for @{peer.username}</h2></div>
+          <div class="panel-head"><h2>Reply handling for @{peer.username}</h2></div>
           <div class="panel-body auto-row">
             <div class="seg">
               {#each autoModes as m}
@@ -141,30 +141,54 @@
               {/each}
             </div>
 
-            <div class="cap-ctl">
-              <span class="cap-label">
-                <span>Turn cap</span>
-                <InfoTip
-                  align="right"
-                  label="Explain turn cap"
-                  text="Max consecutive autonomous replies before pausing the next reply in Needs Approval. Approving a draft or sending a manual reply resets the counter to zero."
-                />
-              </span>
-              <input
-                class="field mono num"
-                type="number"
-                min="1"
-                max="20"
-                value={peer.maxTurns}
-                onchange={(e) =>
-                  store.setPeerAutonomy(
-                    peer.username,
-                    peer.autonomy,
-                    Number((e.currentTarget as HTMLInputElement).value)
-                  )}
-                style="width:68px;height:30px"
-              />
-            </div>
+            {#if peer.autonomy === "auto"}
+              <div class="cap-ctl">
+                <span class="cap-label">
+                  <span>Turn limit</span>
+                  <InfoTip
+                    align="right"
+                    label="Explain turn limit"
+                    text="Choose No cap for unlimited auto-send, or set a cap (1 to 20) to pause in Needs Approval after that many consecutive automatic replies."
+                  />
+                </span>
+
+                <div class="seg cap-seg">
+                  <button
+                    type="button"
+                    class="cap-btn"
+                    class:on={peer.maxTurns === 0}
+                    onclick={() => store.setPeerAutonomy(peer.username, "auto", 0)}
+                  >
+                    No cap
+                  </button>
+                  <button
+                    type="button"
+                    class="cap-btn"
+                    class:on={peer.maxTurns > 0}
+                    onclick={() => store.setPeerAutonomy(peer.username, "auto", peer.maxTurns > 0 ? peer.maxTurns : 6)}
+                  >
+                    Cap turns
+                  </button>
+                </div>
+
+                {#if peer.maxTurns > 0}
+                  <input
+                    class="field mono num"
+                    type="number"
+                    min="1"
+                    max="20"
+                    value={peer.maxTurns}
+                    onchange={(e) =>
+                      store.setPeerAutonomy(
+                        peer.username,
+                        "auto",
+                        Math.max(1, Number((e.currentTarget as HTMLInputElement).value) || 6)
+                      )}
+                    style="width:64px;height:30px"
+                  />
+                {/if}
+              </div>
+            {/if}
           </div>
         </div>
       </div>
@@ -279,6 +303,28 @@
     align-items: center;
     gap: 8px;
     margin-left: auto;
+    flex-wrap: wrap;
+  }
+  .cap-seg {
+    padding: 2px;
+  }
+  .cap-btn {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 5px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--silver);
+    white-space: nowrap;
+    transition: background 0.15s var(--ease), color 0.15s var(--ease);
+  }
+  .cap-btn:hover {
+    color: var(--paper);
+  }
+  .cap-btn.on {
+    background: var(--slate-2);
+    color: var(--seal-bright);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   }
   .cap-label {
     display: inline-flex;
