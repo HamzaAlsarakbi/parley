@@ -6,7 +6,10 @@ use crate::db::random_token;
 use crate::error::{ApiError, ApiResult};
 use crate::events::BusEvent;
 use crate::news;
-use crate::ssrf::{mask_webhook_url, send_metadata_webhook, validate_webhook_url};
+use crate::ssrf::{
+    WebhookNotification, is_discord_webhook_url, is_telegram_webhook_url, mask_webhook_url,
+    send_metadata_webhook, validate_webhook_url,
+};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -1046,10 +1049,14 @@ pub async fn open_parley(
         fire_user_webhooks(
             state.clone(),
             target_owner_id,
-            "inbox".to_string(),
-            format!("New Parley from @{}", auth.user.username),
-            format!("Target: {}/{}/{}", req.owner, req.project, req.thread),
-            format!("{}/parleys/{}", state.config.public_origin, parley_id),
+            WebhookNotification::new_parley(
+                &state.config.public_origin,
+                &parley_id,
+                &auth.user.username,
+                &req.owner,
+                &req.project,
+                &req.thread,
+            ),
         );
     }
     state.events.publish_dashboard(
@@ -1127,20 +1134,19 @@ pub async fn post_message(
             }
         })?;
 
-    if hold_reason.is_some() {
+    if let Some(reason) = hold_reason {
         state.events.publish_dashboard(
             &auth.user.id,
             "draft.updated",
             json!({ "parley_id": id, "msg_id": msg.id, "hold_reason": hold_reason }),
         );
-        fire_user_webhooks(
-            state.clone(),
-            auth.user.id.clone(),
-            "needs_approval".to_string(),
-            "Draft awaiting approval on Parley".to_string(),
-            format!("Parley {id} has a pending agent reply."),
-            format!("{}/parleys/{}", state.config.public_origin, id),
-        );
+        if let Ok(Some(meta)) = state.db.get_parley_webhook_meta(&id, &auth.user.id) {
+            fire_user_webhooks(
+                state.clone(),
+                auth.user.id.clone(),
+                WebhookNotification::needs_approval(&state.config.public_origin, &meta, reason),
+            );
+        }
     } else {
         state.events.publish_dashboard(
             &auth.user.id,
@@ -1157,6 +1163,15 @@ pub async fn post_message(
             .publish_parley_activity(&id, &other_uid, msg.seq);
         if let Some((uid, ev)) = dispatch {
             state.events.publish_watch(&uid, ev);
+        }
+        if other_uid != auth.user.id
+            && let Ok(Some(meta)) = state.db.get_parley_webhook_meta(&id, &other_uid)
+        {
+            fire_user_webhooks(
+                state.clone(),
+                other_uid,
+                WebhookNotification::reply_received(&state.config.public_origin, &meta),
+            );
         }
     }
     Ok(Json(json!({ "message": msg, "hold_reason": hold_reason })))
@@ -1217,6 +1232,15 @@ pub async fn approve_draft(
     if let Some((uid, ev)) = dispatch {
         state.events.publish_watch(&uid, ev);
     }
+    if other_uid != auth.user.id
+        && let Ok(Some(meta)) = state.db.get_parley_webhook_meta(&id, &other_uid)
+    {
+        fire_user_webhooks(
+            state.clone(),
+            other_uid,
+            WebhookNotification::reply_received(&state.config.public_origin, &meta),
+        );
+    }
     Ok(Json(json!({ "ok": true, "seq": seq })))
 }
 
@@ -1266,25 +1290,31 @@ pub async fn ping_peer(
         .ok_or_else(|| ApiError::NotFound("Peer user not found".into()))?;
 
     let hooks = state.db.list_webhooks(&peer_user.id)?;
-    let target_host = match req.channel {
-        PingChannel::Discord => "discord",
-        PingChannel::Telegram => "api.telegram.org",
-    };
     let matching: Vec<_> = hooks
         .into_iter()
-        .filter(|h| h.url.to_ascii_lowercase().contains(target_host))
+        .filter(|h| {
+            let host_matches = match req.channel {
+                PingChannel::Discord => is_discord_webhook_url(&h.url),
+                PingChannel::Telegram => is_telegram_webhook_url(&h.url),
+            };
+            let event_matches = h.events.is_empty() || h.events.iter().any(|e| e == "ping");
+            host_matches && event_matches
+        })
         .collect();
 
-    let board_url = format!("{}/parleys/{}", state.config.public_origin, id);
-    let title = format!(
-        "Parley ping from @{} ({})",
-        auth.user.username, detail.summary.thread_address
+    let notification = WebhookNotification::ping(
+        &state.config.public_origin,
+        &id,
+        &auth.user.username,
+        &detail.summary.project,
+        &detail.summary.thread,
+        &detail.summary.thread_address,
+        preset.text,
     );
     let mut delivered = 0usize;
     for hook in matching {
         let allowlist = state.config.webhook_allowlist.clone();
-        let res =
-            send_metadata_webhook(&hook.url, &allowlist, &title, preset.text, &board_url).await;
+        let res = send_metadata_webhook(&hook.url, &allowlist, &notification).await;
         match res {
             Ok(code) => {
                 delivered += 1;
@@ -1335,6 +1365,15 @@ pub async fn resolve_parley(
     state
         .events
         .publish_parley_activity(&id, &other_uid, i64::MAX);
+    if other_uid != auth.user.id
+        && let Ok(Some(meta)) = state.db.get_parley_webhook_meta(&id, &other_uid)
+    {
+        fire_user_webhooks(
+            state.clone(),
+            other_uid,
+            WebhookNotification::resolved(&state.config.public_origin, &meta),
+        );
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1608,15 +1647,12 @@ pub async fn test_webhook(
         .into_iter()
         .find(|h| h.id == id)
         .ok_or_else(|| ApiError::NotFound("Webhook not found".into()))?;
-    match send_metadata_webhook(
-        &hook.url,
-        &state.config.webhook_allowlist,
-        "Parley webhook test",
-        "Metadata-only webhook verification succeeded.",
+    let notification = WebhookNotification::test(
         &state.config.public_origin,
-    )
-    .await
-    {
+        Some(&hook.name),
+        &auth.user.username,
+    );
+    match send_metadata_webhook(&hook.url, &state.config.webhook_allowlist, &notification).await {
         Ok(code) => {
             let st = format!("{code} OK");
             state.db.update_webhook_status(&hook.id, Some(&st), None);
@@ -1898,30 +1934,22 @@ Write-Host "Installed parley.exe to $Dest"
         .into_response()
 }
 
-fn fire_user_webhooks(
+pub(crate) fn fire_user_webhooks(
     state: Arc<AppState>,
     user_id: String,
-    event_kind: String,
-    title: String,
-    summary: String,
-    board_url: String,
+    notification: WebhookNotification,
 ) {
     tokio::spawn(async move {
         let Ok(hooks) = state.db.list_webhooks(&user_id) else {
             return;
         };
+        let event_key = notification.event.event_filter_key();
         for h in hooks {
-            if !h.events.is_empty() && !h.events.iter().any(|e| e == &event_kind) {
+            if !h.events.is_empty() && !h.events.iter().any(|e| e == event_key) {
                 continue;
             }
-            match send_metadata_webhook(
-                &h.url,
-                &state.config.webhook_allowlist,
-                &title,
-                &summary,
-                &board_url,
-            )
-            .await
+            match send_metadata_webhook(&h.url, &state.config.webhook_allowlist, &notification)
+                .await
             {
                 Ok(code) => {
                     state

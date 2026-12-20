@@ -21,6 +21,17 @@ pub struct Db {
     conn: Mutex<Connection>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParleyWebhookMeta {
+    pub parley_id: String,
+    pub peer: String,
+    pub owner: String,
+    pub project: String,
+    pub thread: String,
+    pub thread_address: String,
+    pub recipient_is_target: bool,
+}
+
 pub fn sha256_hex(input: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
@@ -2139,6 +2150,59 @@ impl Db {
             params![fmt_dt(Utc::now()), parley_id, actor_id],
         )?;
         Ok(n > 0)
+    }
+
+    pub fn get_parley_webhook_meta(
+        &self,
+        parley_id: &str,
+        recipient_user_id: &str,
+    ) -> Result<Option<ParleyWebhookMeta>> {
+        let conn = self.lock();
+        let row: Option<(String, String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT ru.id, ru.username, tu.id, tu.username, p.slug, t.slug
+                 FROM parleys pr
+                 JOIN users ru ON ru.id = pr.requester_user_id
+                 JOIN threads t ON t.id = pr.target_thread_id
+                 JOIN projects p ON p.id = t.project_id
+                 JOIN users tu ON tu.id = p.owner_id
+                 WHERE pr.id = ?1",
+                params![parley_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let Some((req_uid, req_uname, target_uid, target_uname, project, thread)) = row else {
+            return Ok(None);
+        };
+
+        let (recipient_is_target, peer) = if recipient_user_id == target_uid {
+            (true, req_uname)
+        } else if recipient_user_id == req_uid {
+            (false, target_uname.clone())
+        } else {
+            return Ok(None);
+        };
+
+        let thread_address = format!("{target_uname}/{project}/{thread}");
+        Ok(Some(ParleyWebhookMeta {
+            parley_id: parley_id.to_string(),
+            peer,
+            owner: target_uname,
+            project,
+            thread,
+            thread_address,
+            recipient_is_target,
+        }))
     }
 
     #[allow(clippy::type_complexity)]

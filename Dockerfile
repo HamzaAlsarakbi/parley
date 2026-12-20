@@ -15,6 +15,7 @@ ENV PARLEY_BUILD_COMMIT=${PARLEY_BUILD_COMMIT}
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
+COPY brand/ ./brand/
 COPY --from=web /src/web/dist ./web/dist
 RUN cargo build --release -p parley-server && mkdir -p /var/lib/parley
 
