@@ -977,3 +977,63 @@ async fn ping_channel_and_event_filtering_ignores_non_discord_and_non_ping_hooks
     assert_eq!(resp["ok"], true);
     assert_eq!(resp["delivered"], 0);
 }
+
+#[test]
+fn dockerfile_copy_sources_are_not_dockerignored() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dockerfile = std::fs::read_to_string(root.join("Dockerfile")).unwrap();
+    let dockerignore = std::fs::read_to_string(root.join(".dockerignore")).unwrap();
+
+    let rules: Vec<(bool, &str)> = dockerignore
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| match l.strip_prefix('!') {
+            Some(pat) => (false, pat.trim_matches('/')),
+            None => (true, l.trim_matches('/')),
+        })
+        .collect();
+
+    let is_ignored = |rel: &str| {
+        let mut ignored = false;
+        for &(ignore, pat) in &rules {
+            let matches = rel == pat
+                || rel
+                    .strip_prefix(pat)
+                    .is_some_and(|rest| rest.starts_with('/'));
+            if matches {
+                ignored = ignore;
+            }
+        }
+        ignored
+    };
+
+    for line in dockerfile.lines().map(str::trim) {
+        let Some(rest) = line
+            .strip_prefix("COPY ")
+            .or_else(|| line.strip_prefix("copy "))
+        else {
+            continue;
+        };
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        if tokens.iter().any(|t| t.starts_with("--from=")) {
+            continue;
+        }
+        let args: Vec<&str> = tokens
+            .into_iter()
+            .filter(|t| !t.starts_with("--"))
+            .collect();
+        assert!(args.len() >= 2, "invalid COPY line: {line}");
+        for src in &args[..args.len() - 1] {
+            let rel = src.trim_start_matches("./").trim_end_matches('/');
+            assert!(
+                root.join(rel).exists(),
+                "Dockerfile COPY source does not exist: {rel}"
+            );
+            assert!(
+                !is_ignored(rel),
+                "Dockerfile COPY source {rel:?} is excluded by .dockerignore"
+            );
+        }
+    }
+}
