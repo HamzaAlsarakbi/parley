@@ -811,3 +811,169 @@ async fn usernames_uniqueness_device_rename_invite_name_feedback_and_news() {
         );
     }
 }
+
+#[tokio::test]
+async fn public_parley_icon_route_serves_png_with_security_headers() {
+    let (_dir, state) = test_state();
+    let app = build_app(state);
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/brand/parley-icon.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let headers = resp.headers();
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "image/png");
+    assert_eq!(
+        headers.get(header::CACHE_CONTROL).unwrap(),
+        "public, max-age=86400"
+    );
+    assert_eq!(headers.get("X-Content-Type-Options").unwrap(), "nosniff");
+    assert_eq!(headers.get("X-Frame-Options").unwrap(), "DENY");
+    assert_eq!(headers.get("Referrer-Policy").unwrap(), "no-referrer");
+
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]));
+}
+
+#[tokio::test]
+async fn metadata_only_db_lookup_excludes_sensitive_content() {
+    let (_dir, state) = test_state();
+    let hamza = state.db.create_user("hamza", true).unwrap();
+    let nina = state.db.create_user("nina", false).unwrap();
+    let stranger = state.db.create_user("stranger", false).unwrap();
+
+    let thr = state
+        .db
+        .upsert_thread(
+            &hamza.id,
+            &hamza.username,
+            "jobify",
+            "dutch-helper",
+            "Dutch",
+            "desc",
+            parley_core::AutonomyMode::Approve,
+            6,
+        )
+        .unwrap();
+
+    let (pid, _, _) = state
+        .db
+        .open_parley(
+            &nina.id,
+            None,
+            &thr.id,
+            "TOP_SECRET_SUBJECT",
+            "TOP_SECRET_BODY_DO_NOT_LEAK",
+            false,
+            "web",
+        )
+        .unwrap();
+    state
+        .db
+        .resolve_parley(&hamza.id, &pid, "TOP_SECRET_RESOLUTION")
+        .unwrap();
+
+    let target_meta = state
+        .db
+        .get_parley_webhook_meta(&pid, &hamza.id)
+        .unwrap()
+        .expect("target meta");
+    assert_eq!(target_meta.parley_id, pid);
+    assert_eq!(target_meta.peer, "nina");
+    assert_eq!(target_meta.owner, "hamza");
+    assert_eq!(target_meta.project, "jobify");
+    assert_eq!(target_meta.thread, "dutch-helper");
+    assert_eq!(target_meta.thread_address, "hamza/jobify/dutch-helper");
+    assert!(target_meta.recipient_is_target);
+
+    let req_meta = state
+        .db
+        .get_parley_webhook_meta(&pid, &nina.id)
+        .unwrap()
+        .expect("requester meta");
+    assert_eq!(req_meta.peer, "hamza");
+    assert!(!req_meta.recipient_is_target);
+
+    assert!(
+        state
+            .db
+            .get_parley_webhook_meta(&pid, &stranger.id)
+            .unwrap()
+            .is_none()
+    );
+
+    let dbg = format!("{target_meta:?} {req_meta:?}");
+    assert!(!dbg.contains("TOP_SECRET_SUBJECT"));
+    assert!(!dbg.contains("TOP_SECRET_BODY"));
+    assert!(!dbg.contains("TOP_SECRET_RESOLUTION"));
+}
+
+#[tokio::test]
+async fn ping_channel_and_event_filtering_ignores_non_discord_and_non_ping_hooks() {
+    let (_dir, state) = test_state();
+    let hamza = state.db.create_user("hamza", true).unwrap();
+    let nina = state.db.create_user("nina", false).unwrap();
+    let (_, tok_nina) = state.db.create_device_token(&nina.id, "nina-cli").unwrap();
+
+    let thr = state
+        .db
+        .upsert_thread(
+            &hamza.id,
+            &hamza.username,
+            "jobify",
+            "dutch-helper",
+            "Dutch",
+            "desc",
+            parley_core::AutonomyMode::Approve,
+            6,
+        )
+        .unwrap();
+    let (pid, _, _) = state
+        .db
+        .open_parley(&nina.id, None, &thr.id, "subj", "body", false, "web")
+        .unwrap();
+
+    // ntfy hook whose path contains "discord" must be ignored for channel: "discord"
+    state
+        .db
+        .create_webhook(
+            &hamza.id,
+            "ntfy-discord-path",
+            "https://ntfy.sh/discord-alerts",
+            &["ping".to_string()],
+        )
+        .unwrap();
+    // Discord hook whose events array omits "ping" must be skipped
+    state
+        .db
+        .create_webhook(
+            &hamza.id,
+            "discord-inbox-only",
+            "https://discord.com/api/webhooks/123456789/token",
+            &["inbox".to_string()],
+        )
+        .unwrap();
+
+    let app = build_app(state);
+    let (st, resp) = req_json(
+        &app,
+        Method::POST,
+        &format!("/api/parleys/{pid}/ping"),
+        Some(&tok_nina),
+        Some(json!({ "channel": "discord", "preset_id": "check" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resp["ok"], true);
+    assert_eq!(resp["delivered"], 0);
+}

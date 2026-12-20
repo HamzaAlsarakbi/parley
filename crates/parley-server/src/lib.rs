@@ -21,6 +21,7 @@ use tower_http::trace::TraceLayer;
 pub fn build_app(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(webui::healthz))
+        .route("/brand/parley-icon.png", get(webui::parley_icon_png))
         .route("/skill.md", get(skill::skill_md))
         .route("/llms.txt", get(skill::llms_txt))
         .route("/.well-known/parley.json", get(skill::well_known_parley))

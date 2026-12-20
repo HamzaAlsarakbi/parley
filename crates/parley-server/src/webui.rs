@@ -7,8 +7,22 @@ use rust_embed::RustEmbed;
 #[folder = "../../web/dist"]
 struct WebAssets;
 
+const PARLEY_ICON_PNG: &[u8] = include_bytes!("../../../brand/parley-icon-512.png");
+
 pub async fn healthz() -> impl IntoResponse {
     (StatusCode::OK, "ok")
+}
+
+pub async fn parley_icon_png() -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/png")
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("X-Frame-Options", "DENY")
+        .header("Referrer-Policy", "no-referrer")
+        .body(Body::from(PARLEY_ICON_PNG))
+        .unwrap()
 }
 
 pub async fn serve_spa(uri: Uri) -> Response {

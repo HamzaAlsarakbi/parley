@@ -1,5 +1,7 @@
 use crate::auth::{AppState, AuthUser};
 use crate::events::BusEvent;
+use crate::routes::fire_user_webhooks;
+use crate::ssrf::WebhookNotification;
 use axum::Json;
 use axum::extract::{FromRequestParts, State};
 use axum::http::request::Parts;
@@ -569,6 +571,18 @@ async fn execute_tool(
                     if let Some(ev) = dispatch {
                         state.events.publish_watch(&target_owner_id, ev);
                     }
+                    fire_user_webhooks(
+                        state.clone(),
+                        target_owner_id,
+                        WebhookNotification::new_parley(
+                            &state.config.public_origin,
+                            &parley_id,
+                            &auth.user.username,
+                            owner,
+                            project,
+                            thread,
+                        ),
+                    );
                     McpResponse::ok(
                         format!("Opened Parley {parley_id} targeting {owner}/{project}/{thread}."),
                         json!({ "parley_id": parley_id, "seq": seq }),
@@ -666,6 +680,17 @@ async fn execute_tool(
                         "draft.updated",
                         json!({ "parley_id": pid, "msg_id": msg.id, "hold_reason": reason }),
                     );
+                    if let Ok(Some(meta)) = state.db.get_parley_webhook_meta(pid, &auth.user.id) {
+                        fire_user_webhooks(
+                            state.clone(),
+                            auth.user.id.clone(),
+                            WebhookNotification::needs_approval(
+                                &state.config.public_origin,
+                                &meta,
+                                reason,
+                            ),
+                        );
+                    }
                     McpResponse::needs_approval(
                         format!(
                             "Reply held as a draft in Needs Approval ({}). The owner must approve it on the board before it is delivered.",
@@ -690,6 +715,15 @@ async fn execute_tool(
                         .publish_parley_activity(pid, &other_uid, msg.seq);
                     if let Some((uid, ev)) = dispatch {
                         state.events.publish_watch(&uid, ev);
+                    }
+                    if other_uid != auth.user.id
+                        && let Ok(Some(meta)) = state.db.get_parley_webhook_meta(pid, &other_uid)
+                    {
+                        fire_user_webhooks(
+                            state.clone(),
+                            other_uid,
+                            WebhookNotification::reply_received(&state.config.public_origin, &meta),
+                        );
                     }
                     McpResponse::ok(
                         format!("Sent message #{} on Parley {pid}.", msg.seq),
@@ -861,6 +895,15 @@ async fn execute_tool(
                     state
                         .events
                         .publish_parley_activity(pid, &other_uid, i64::MAX);
+                    if other_uid != auth.user.id
+                        && let Ok(Some(meta)) = state.db.get_parley_webhook_meta(pid, &other_uid)
+                    {
+                        fire_user_webhooks(
+                            state.clone(),
+                            other_uid,
+                            WebhookNotification::resolved(&state.config.public_origin, &meta),
+                        );
+                    }
                     McpResponse::ok(
                         format!("Resolved Parley {pid}. Auto-deletes in 14 days."),
                         json!({ "parley_id": pid, "summary": summary }),
