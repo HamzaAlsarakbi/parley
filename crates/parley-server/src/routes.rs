@@ -700,7 +700,16 @@ pub async fn delete_project(
     auth: AuthUser,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    let grantees = state.db.list_project_grantee_ids(&auth.user.id, &slug)?;
     if state.db.soft_delete_project(&auth.user.id, &slug)? {
+        state
+            .events
+            .publish_dashboard(&auth.user.id, "thread.updated", json!({}));
+        for gid in grantees {
+            state
+                .events
+                .publish_dashboard(&gid, "thread.updated", json!({}));
+        }
         Ok(Json(json!({ "ok": true })))
     } else {
         Err(ApiError::NotFound("Project not found".into()))
@@ -743,6 +752,11 @@ pub async fn upsert_thread(
         "thread.updated",
         json!({ "address": tv.address }),
     );
+    for gid in state.db.list_thread_grantee_ids(&auth.user.id, &tv.id)? {
+        state
+            .events
+            .publish_dashboard(&gid, "thread.updated", json!({}));
+    }
     Ok(Json(json!({ "thread": tv })))
 }
 
@@ -790,6 +804,11 @@ pub async fn patch_thread(
                 "thread.availability",
                 json!({ "address": tv.address, "availability": tv.availability }),
             );
+            for gid in state.db.list_thread_grantee_ids(&auth.user.id, &tv.id)? {
+                state
+                    .events
+                    .publish_dashboard(&gid, "thread.availability", json!({}));
+            }
             Ok(Json(json!({ "thread": tv })))
         }
         None => Err(ApiError::NotFound("Thread not found".into())),
@@ -801,10 +820,25 @@ pub async fn delete_thread(
     auth: AuthUser,
     Path((project, thread)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
+    let grantees = match state
+        .db
+        .find_owned_thread_id(&auth.user.id, &project, &thread)?
+    {
+        Some(tid) => state.db.list_thread_grantee_ids(&auth.user.id, &tid)?,
+        None => Vec::new(),
+    };
     if state
         .db
         .soft_delete_thread(&auth.user.id, &project, &thread)?
     {
+        state
+            .events
+            .publish_dashboard(&auth.user.id, "thread.updated", json!({}));
+        for gid in grantees {
+            state
+                .events
+                .publish_dashboard(&gid, "thread.updated", json!({}));
+        }
         Ok(Json(json!({ "ok": true })))
     } else {
         Err(ApiError::NotFound("Thread not found".into()))
@@ -880,7 +914,11 @@ pub async fn put_sharing(
             allow,
         )
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    if !allow {
+    if allow {
+        state
+            .events
+            .publish_dashboard(&grantee.id, "grant.updated", json!({}));
+    } else {
         state.events.publish_grant_revoked(&grantee.id);
     }
     Ok(Json(json!({ "ok": true })))

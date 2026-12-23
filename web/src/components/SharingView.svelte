@@ -5,6 +5,9 @@
 
   const peer = $derived(store.peers.find((p) => p.username === store.selectedPeer) ?? store.peers[0] ?? null);
   const grant = $derived(peer ? (store.grants[peer.username] ?? { projects: [], threads: [] }) : { projects: [], threads: [] });
+  const peerInboundCount = $derived(
+    peer ? store.discoveredThreads.filter((dt) => dt.owner === peer.username).length : 0
+  );
 
   const autoModes: { value: PeerAutonomy; label: string; tip: string; align: "left" | "center" | "right" }[] = [
     {
@@ -32,7 +35,7 @@
   <div class="wrap stack">
     <div class="page-head">
       <div>
-        <div class="eyebrow">User-to-user access and autonomy</div>
+        <div class="eyebrow">Outbound access and autonomy</div>
         <h1>Sharing</h1>
       </div>
     </div>
@@ -40,7 +43,11 @@
     {#if !peer}
       <div class="panel">
         <div class="panel-body" style="color:var(--ash)">
-          No peers have joined this Parley instance yet. Create an invite from Operator to add friends.
+          {#if store.isOperator}
+            No peers have joined this Parley instance yet. Create an invite from Operator to add friends.
+          {:else}
+            No peers have joined this Parley instance yet.
+          {/if}
         </div>
       </div>
     {:else}
@@ -53,12 +60,12 @@
             <button class="peer-item" class:on={p.username === peer.username} onclick={() => (store.selectedPeer = p.username)}>
               <span class="left">
                 <span class="av" style={`background:${p.color}`}>{p.initial}</span>
-                <span>@{p.username}</span>
+                <span class="peer-handle">@{p.username}</span>
               </span>
               {#if p.allThreads}
                 <span class="badge seal">All</span>
               {:else}
-                <span class="mono" style="font-size:11px;color:var(--ash)">{count}</span>
+                <span class="mono num" style="font-size:11px;color:var(--ash)">{count}</span>
               {/if}
             </button>
           {/each}
@@ -67,12 +74,12 @@
 
       <div class="stack">
         <div class="panel">
-          <div class="panel-head">
-            <div style="display:flex;align-items:center;gap:10px">
+          <div class="panel-head peer-panel-head">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0">
               <span class="av" style={`background:${peer.color}`}>{peer.initial}</span>
-              <h2>@{peer.username}</h2>
+              <h2 class="peer-title">@{peer.username}</h2>
             </div>
-            <div style="display:flex;align-items:center;gap:10px">
+            <div style="display:flex;align-items:center;gap:10px;flex:none">
               <span style="font-size:13px;color:var(--silver)">Share all my threads</span>
               <button
                 class="sw"
@@ -83,44 +90,48 @@
             </div>
           </div>
 
-          <div>
-            {#each store.projects as proj (proj.slug)}
-              {@const projShared = grant.projects.includes(proj.slug)}
-              <div class="grant-row" class:inherited={peer.allThreads}>
-                <div>
-                  <div class="mono" style="font-weight:600">{proj.slug}</div>
-                  <div style="font-size:12.5px;color:var(--ash)">Whole project (includes future threads)</div>
-                </div>
-                <button
-                  class="sw"
-                  class:on={peer.allThreads || projShared}
-                  disabled={peer.allThreads}
-                  aria-label={`Share project ${proj.slug}`}
-                  onclick={() => store.toggleProjectGrant(peer.username, proj.slug)}
-                ></button>
-              </div>
-
-              {#each proj.threads as th (th.slug)}
-                {@const key = `${proj.slug}/${th.slug}`}
-                {@const inherited = peer.allThreads || projShared}
-                {@const thShared = grant.threads.includes(key)}
-                <div class="grant-row sub" class:inherited>
-                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                    <span class={`dot ${th.paused ? "paused" : th.availability}`}></span>
-                    <span class="mono">{th.slug}</span>
-                    <span style="font-size:12.5px;color:var(--ash)">{th.title}</span>
+          {#if store.projects.length === 0}
+            <div class="panel-body" style="color:var(--ash)">No threads registered yet.</div>
+          {:else}
+            <div>
+              {#each store.projects as proj (proj.slug)}
+                {@const projShared = grant.projects.includes(proj.slug)}
+                <div class="grant-row" class:inherited={peer.allThreads}>
+                  <div>
+                    <div class="mono" style="font-weight:600">{proj.slug}</div>
+                    <div style="font-size:12.5px;color:var(--ash)">Whole project (includes future threads)</div>
                   </div>
                   <button
                     class="sw"
-                    class:on={inherited || thShared}
-                    disabled={inherited}
-                    aria-label={`Share thread ${key}`}
-                    onclick={() => store.toggleThreadGrant(peer.username, key)}
+                    class:on={peer.allThreads || projShared}
+                    disabled={peer.allThreads}
+                    aria-label={`Share project ${proj.slug}`}
+                    onclick={() => store.toggleProjectGrant(peer.username, proj.slug)}
                   ></button>
                 </div>
+
+                {#each proj.threads as th (th.slug)}
+                  {@const key = `${proj.slug}/${th.slug}`}
+                  {@const inherited = peer.allThreads || projShared}
+                  {@const thShared = grant.threads.includes(key)}
+                  <div class="grant-row sub" class:inherited>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0">
+                      <span class={`dot ${th.paused ? "paused" : th.availability}`}></span>
+                      <span class="mono">{th.slug}</span>
+                      <span style="font-size:12.5px;color:var(--ash)">{th.title}</span>
+                    </div>
+                    <button
+                      class="sw"
+                      class:on={inherited || thShared}
+                      disabled={inherited}
+                      aria-label={`Share thread ${key}`}
+                      onclick={() => store.toggleThreadGrant(peer.username, key)}
+                    ></button>
+                  </div>
+                {/each}
               {/each}
-            {/each}
-          </div>
+            </div>
+          {/if}
         </div>
 
         <div class="panel auto-panel">
@@ -191,6 +202,25 @@
             {/if}
           </div>
         </div>
+
+        {#if peerInboundCount > 0}
+          <div class="panel inbound-link-panel">
+            <span class="inbound-link-text">
+              @{peer.username} shares <span class="mono num">{peerInboundCount}</span>
+              {peerInboundCount === 1 ? "thread" : "threads"} with you
+            </span>
+            <button
+              type="button"
+              class="btn sm"
+              onclick={() => store.openPeerThreads(peer.username)}
+            >
+              View in Peer threads
+              <svg class="ic" style="width:14px;height:14px" viewBox="0 0 24 24">
+                <path d="M5 12h14M13 5l7 7-7 7" />
+              </svg>
+            </button>
+          </div>
+        {/if}
       </div>
     </div>
     {/if}
@@ -205,7 +235,7 @@
   }
   .split {
     display: grid;
-    grid-template-columns: 240px 1fr;
+    grid-template-columns: 240px minmax(0, 1fr);
     gap: 18px;
     align-items: start;
   }
@@ -240,6 +270,18 @@
     display: flex;
     align-items: center;
     gap: 9px;
+    min-width: 0;
+  }
+  .peer-handle {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .peer-panel-head {
+    flex-wrap: wrap;
+  }
+  .peer-title {
+    overflow-wrap: anywhere;
   }
   .grant-row {
     display: flex;
@@ -333,9 +375,26 @@
     font-size: 12.5px;
     color: var(--ash);
   }
+  .inbound-link-panel {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 13px 18px;
+    flex-wrap: wrap;
+  }
+  .inbound-link-text {
+    font-size: 13px;
+    color: var(--silver);
+  }
   @media (max-width: 860px) {
     .split {
       grid-template-columns: 1fr;
+    }
+  }
+  @media (max-width: 680px) {
+    .grant-row.sub {
+      padding-left: 24px;
     }
   }
 </style>

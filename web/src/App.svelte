@@ -6,6 +6,7 @@
   import KanbanBoard from "./components/KanbanBoard.svelte";
   import ParleyDrawer from "./components/ParleyDrawer.svelte";
   import ThreadsView from "./components/ThreadsView.svelte";
+  import PeerThreadsView from "./components/PeerThreadsView.svelte";
   import SharingView from "./components/SharingView.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import OperatorView from "./components/OperatorView.svelte";
@@ -45,6 +46,8 @@
       </div>
     {:else if store.screen === "threads"}
       <ThreadsView />
+    {:else if store.screen === "peer-threads"}
+      <PeerThreadsView />
     {:else if store.screen === "sharing"}
       <SharingView />
     {:else if store.screen === "settings"}

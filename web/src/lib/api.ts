@@ -261,6 +261,16 @@ export interface ApiProject {
   threads: ApiThread[];
 }
 
+export interface ApiDiscoverResponse {
+  threads: ApiThread[];
+}
+
+export interface ApiSearchIndexResponse {
+  parleys: ApiParleySummary[];
+  projects: ApiProject[];
+  discovered: ApiThread[];
+}
+
 export interface ApiMessage {
   id: string;
   seq: number;

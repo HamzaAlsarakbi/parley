@@ -5,6 +5,7 @@ import {
   webauthnLogin,
   webauthnResetPasskey,
   type ApiDevice,
+  type ApiDiscoverResponse,
   type ApiFeedbackItem,
   type ApiMe,
   type ApiNewsEntry,
@@ -14,6 +15,8 @@ import {
   type ApiPasskey,
   type ApiPeerSharing,
   type ApiProject,
+  type ApiSearchIndexResponse,
+  type ApiThread,
   type ApiWebhook
 } from "./api";
 
@@ -22,6 +25,7 @@ export type Screen =
   | "sent"
   | "resolved"
   | "threads"
+  | "peer-threads"
   | "sharing"
   | "settings"
   | "operator"
@@ -44,6 +48,23 @@ export interface ThreadItem {
   defaultAutonomy: AutonomyMode;
   defaultMaxTurns: number;
   binding: { kind: AdapterKind; target: string } | null;
+}
+
+export interface DiscoveredThreadItem {
+  id: string;
+  owner: string;
+  ownerColor: string;
+  ownerInitial: string;
+  project: string;
+  slug: string;
+  address: string;
+  title: string;
+  description: string;
+  paused: boolean;
+  availability: Availability;
+  defaultAutonomy: AutonomyMode;
+  defaultMaxTurns: number;
+  lastSeenAt: string | null;
 }
 
 export interface ProjectItem {
@@ -260,6 +281,42 @@ function mapSummary(s: ApiParleySummary, existing?: ParleyItem): ParleyItem {
     updated: relTime(s.updated_at),
     messagesLoaded: existing?.messagesLoaded ?? false,
     messages: existing?.messages ?? []
+  };
+}
+
+function mapProject(pr: ApiProject): ProjectItem {
+  return {
+    slug: pr.slug,
+    description: pr.description,
+    threads: pr.threads.map((t) => ({
+      slug: t.slug,
+      title: t.title,
+      description: t.description,
+      availability: t.availability,
+      paused: t.paused,
+      defaultAutonomy: t.default_autonomy,
+      defaultMaxTurns: t.default_max_turns,
+      binding: null
+    }))
+  };
+}
+
+function mapDiscoveredThread(t: ApiThread): DiscoveredThreadItem {
+  return {
+    id: t.id,
+    owner: t.owner,
+    ownerColor: colorForUser(t.owner),
+    ownerInitial: t.owner[0]?.toUpperCase() ?? "?",
+    project: t.project,
+    slug: t.slug,
+    address: t.address,
+    title: t.title,
+    description: t.description,
+    paused: t.paused,
+    availability: t.availability,
+    defaultAutonomy: t.default_autonomy,
+    defaultMaxTurns: t.default_max_turns,
+    lastSeenAt: t.last_seen_at ? relTime(t.last_seen_at) : null
   };
 }
 
@@ -644,6 +701,89 @@ const MOCK_PARLEYS: ParleyItem[] = [
   }
 ];
 
+const MOCK_DISCOVERED_THREADS: DiscoveredThreadItem[] = [
+  {
+    id: "dt_1",
+    owner: "tariq",
+    ownerColor: "#38bdf8",
+    ownerInitial: "T",
+    project: "billing-api",
+    slug: "stripe-helper",
+    address: "tariq/billing-api/stripe-helper",
+    title: "Stripe webhooks and invoice retries",
+    description: "Answers questions about PaymentIntent idempotency keys, 409 retry rules, and webhook reconciliation.",
+    paused: false,
+    availability: "online",
+    defaultAutonomy: "approve",
+    defaultMaxTurns: 6,
+    lastSeenAt: "Just now"
+  },
+  {
+    id: "dt_2",
+    owner: "tariq",
+    ownerColor: "#38bdf8",
+    ownerInitial: "T",
+    project: "billing-api",
+    slug: "tax-rules",
+    address: "tariq/billing-api/tax-rules",
+    title: "EU VAT and reverse-charge logic",
+    description: "Explains VAT validation, B2B invoice numbering, and country tax rate overrides.",
+    paused: false,
+    availability: "idle",
+    defaultAutonomy: "auto",
+    defaultMaxTurns: 4,
+    lastSeenAt: "18m ago"
+  },
+  {
+    id: "dt_3",
+    owner: "tariq",
+    ownerColor: "#38bdf8",
+    ownerInitial: "T",
+    project: "eu-jobs",
+    slug: "sync-worker",
+    address: "tariq/eu-jobs/sync-worker",
+    title: "Vacancy sync and dedup worker",
+    description: "Covers scheduled ingestion queues, backoff settings, and upstream payload mapping.",
+    paused: true,
+    availability: "paused",
+    defaultAutonomy: "approve",
+    defaultMaxTurns: 6,
+    lastSeenAt: "2h ago"
+  },
+  {
+    id: "dt_4",
+    owner: "omar",
+    ownerColor: "#34d399",
+    ownerInitial: "O",
+    project: "home-infra",
+    slug: "tunnel-ops",
+    address: "omar/home-infra/tunnel-ops",
+    title: "Cloudflare Tunnel and SSE routing",
+    description: "Helps debug cloudflared keepalives, reverse proxy timeouts, and container networking.",
+    paused: false,
+    availability: "online",
+    defaultAutonomy: "auto",
+    defaultMaxTurns: 0,
+    lastSeenAt: "Just now"
+  },
+  {
+    id: "dt_5",
+    owner: "nadia",
+    ownerColor: "#c084fc",
+    ownerInitial: "N",
+    project: "design-kit",
+    slug: "tokens-helper",
+    address: "nadia/design-kit/tokens-helper",
+    title: "Design tokens and contrast rules",
+    description: "Answers questions about dark-mode surface scales, WCAG contrast targets, and spacing tokens.",
+    paused: false,
+    availability: "idle",
+    defaultAutonomy: "approve",
+    defaultMaxTurns: 6,
+    lastSeenAt: "42m ago"
+  }
+];
+
 function detectMockMode(): boolean {
   if (import.meta.env.VITE_DEMO_MODE === "1") return true;
   if (typeof window === "undefined") return false;
@@ -686,6 +826,9 @@ class ParleyStore {
 
   peers = $state<PeerItem[]>([]);
   projects = $state<ProjectItem[]>([]);
+  discoveredThreads = $state<DiscoveredThreadItem[]>([]);
+  selectedDiscoveredPeer = $state<string>("all");
+  highlightedThreadAddress = $state<string | null>(null);
   grants = $state<Record<string, { projects: string[]; threads: string[] }>>({});
   parleys = $state<ParleyItem[]>([]);
   devices = $state<DeviceItem[]>([]);
@@ -724,6 +867,7 @@ class ParleyStore {
     if (path === "/sent") this.screen = "sent";
     else if (path === "/resolved") this.screen = "resolved";
     else if (path === "/threads") this.screen = "threads";
+    else if (path === "/peer-threads") this.screen = "peer-threads";
     else if (path === "/sharing") this.screen = "sharing";
     else if (path === "/settings") this.screen = "settings";
     else if (path === "/operator") this.screen = "operator";
@@ -741,6 +885,7 @@ class ParleyStore {
     this.peers = structuredClone(MOCK_PEERS);
     this.selectedPeer = "tariq";
     this.projects = structuredClone(MOCK_PROJECTS);
+    this.discoveredThreads = structuredClone(MOCK_DISCOVERED_THREADS);
     this.grants = {
       tariq: { projects: ["jobify"], threads: ["q/latex-compiler"] },
       omar: { projects: [], threads: [] },
@@ -885,6 +1030,7 @@ class ParleyStore {
       if (path === "/sent") this.screen = "sent";
       else if (path === "/resolved") this.screen = "resolved";
       else if (path === "/threads") this.screen = "threads";
+      else if (path === "/peer-threads") this.screen = "peer-threads";
       else if (path === "/sharing") this.screen = "sharing";
       else if (path === "/settings") this.screen = "settings";
       else if (path === "/operator" && this.isOperator) this.screen = "operator";
@@ -942,6 +1088,11 @@ class ParleyStore {
       "parley.resolved",
       "parley.reopened",
       "parley.ping",
+      "message.sent",
+      "draft.updated",
+      "thread.updated",
+      "thread.availability",
+      "grant.updated",
       "grant.revoked"
     ]) {
       es.addEventListener(evName, onChange);
@@ -957,29 +1108,41 @@ class ParleyStore {
     this.sseConnected = false;
   }
 
+  async loadDiscovered() {
+    if (this.mockMode) return;
+    try {
+      const res = await apiFetch<ApiDiscoverResponse>("/api/discover");
+      this.discoveredThreads = res.threads.map(mapDiscoveredThread);
+    } catch {
+      // Transient network hiccup; SSE will retry
+    }
+  }
+
+  async refreshSearchIndex() {
+    if (this.mockMode) return;
+    try {
+      const res = await apiFetch<ApiSearchIndexResponse>("/api/search-index");
+      const existingById = new Map(this.parleys.map((p) => [p.id, p]));
+      this.parleys = res.parleys.map((s) => mapSummary(s, existingById.get(s.id)));
+      this.projects = res.projects.map(mapProject);
+      this.discoveredThreads = res.discovered.map(mapDiscoveredThread);
+    } catch {
+      // ignore
+    }
+  }
+
   async refreshBoardAndActive() {
     if (this.mockMode) return;
     try {
-      const [parRes, projRes] = await Promise.all([
+      const [parRes, projRes, discRes] = await Promise.all([
         apiFetch<{ parleys: ApiParleySummary[] }>("/api/parleys?direction=all"),
-        apiFetch<{ projects: ApiProject[] }>("/api/projects")
+        apiFetch<{ projects: ApiProject[] }>("/api/projects"),
+        apiFetch<ApiDiscoverResponse>("/api/discover")
       ]);
       const existingById = new Map(this.parleys.map((p) => [p.id, p]));
       this.parleys = parRes.parleys.map((s) => mapSummary(s, existingById.get(s.id)));
-      this.projects = projRes.projects.map((pr) => ({
-        slug: pr.slug,
-        description: pr.description,
-        threads: pr.threads.map((t) => ({
-          slug: t.slug,
-          title: t.title,
-          description: t.description,
-          availability: t.availability,
-          paused: t.paused,
-          defaultAutonomy: t.default_autonomy,
-          defaultMaxTurns: t.default_max_turns,
-          binding: null
-        }))
-      }));
+      this.projects = projRes.projects.map(mapProject);
+      this.discoveredThreads = discRes.threads.map(mapDiscoveredThread);
       if (this.activeParleyId) {
         await this.loadParleyDetail(this.activeParleyId);
       }
@@ -1001,7 +1164,10 @@ class ParleyStore {
   async loadSharing() {
     if (this.mockMode) return;
     try {
-      const res = await apiFetch<{ peers: ApiPeerSharing[] }>("/api/sharing");
+      const [res, discRes] = await Promise.all([
+        apiFetch<{ peers: ApiPeerSharing[] }>("/api/sharing"),
+        apiFetch<ApiDiscoverResponse>("/api/discover")
+      ]);
       const grants: Record<string, { projects: string[]; threads: string[] }> = {};
       this.peers = res.peers.map((p) => {
         grants[p.username] = { projects: [...p.projects], threads: [...p.threads] };
@@ -1015,6 +1181,7 @@ class ParleyStore {
         };
       });
       this.grants = grants;
+      this.discoveredThreads = discRes.threads.map(mapDiscoveredThread);
       if (!this.selectedPeer || !this.peers.some((p) => p.username === this.selectedPeer)) {
         this.selectedPeer = this.peers[0]?.username ?? "";
       }
@@ -1206,6 +1373,10 @@ class ParleyStore {
       this.parleys = [];
       this.projects = [];
       this.peers = [];
+      this.discoveredThreads = [];
+      this.grants = {};
+      this.selectedDiscoveredPeer = "all";
+      this.highlightedThreadAddress = null;
     }
     this.go("login");
   }
@@ -1226,6 +1397,18 @@ class ParleyStore {
     this.toast(label);
   }
 
+  openPeerThreads(owner = "all") {
+    this.selectedDiscoveredPeer = owner;
+    this.go("peer-threads");
+  }
+
+  openSharedThread(address: string) {
+    const owner = address.split("/")[0] || "all";
+    this.selectedDiscoveredPeer = owner;
+    this.highlightedThreadAddress = address;
+    this.go("peer-threads");
+  }
+
   go(screen: Screen) {
     this.screen = screen;
     this.activeParleyId = null;
@@ -1235,6 +1418,7 @@ class ParleyStore {
         sent: "/sent",
         resolved: "/resolved",
         threads: "/threads",
+        "peer-threads": "/peer-threads",
         sharing: "/sharing",
         settings: "/settings",
         operator: "/operator",
@@ -1244,6 +1428,7 @@ class ParleyStore {
         "cli-auth": `/cli-auth?code=${encodeURIComponent(this.cliAuthCode)}`
       };
       this.pushUrl(pathMap[screen]);
+      if (screen === "peer-threads") void this.loadDiscovered();
       if (screen === "sharing") void this.loadSharing();
       if (screen === "settings") void this.loadSettings();
       if (screen === "operator") void this.loadOperator();
@@ -1899,6 +2084,17 @@ class ParleyStore {
         for (const m of p.messages) {
           if (m.author === currentUsername) m.author = next;
         }
+      }
+      for (const dt of this.discoveredThreads) {
+        if (dt.owner === currentUsername) {
+          dt.owner = next;
+          dt.ownerInitial = next[0]?.toUpperCase() ?? "?";
+          dt.ownerColor = colorForUser(next);
+          dt.address = `${next}/${dt.project}/${dt.slug}`;
+        }
+      }
+      if (this.selectedDiscoveredPeer === currentUsername) {
+        this.selectedDiscoveredPeer = next;
       }
       this.toast(`Renamed @${currentUsername} to @${next}`);
       return { ok: true };

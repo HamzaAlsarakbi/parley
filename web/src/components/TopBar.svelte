@@ -17,12 +17,15 @@
 
   const navItems = $derived(
     [
-      { key: "board", screen: "received", label: "Board" },
-      { key: "threads", screen: "threads", label: "Threads" },
-      { key: "sharing", screen: "sharing", label: "Sharing" },
-      { key: "settings", screen: "settings", label: "Settings" },
-      ...(store.isOperator ? [{ key: "operator", screen: "operator", label: "Operator" }] : [])
-    ] as { key: string; screen: Screen; label: string }[]
+      { key: "board", screen: "received", label: "Board", mobileLabel: "Board" },
+      { key: "threads", screen: "threads", label: "My threads", mobileLabel: "Mine" },
+      { key: "peer-threads", screen: "peer-threads", label: "Peer threads", mobileLabel: "Peers" },
+      { key: "sharing", screen: "sharing", label: "Sharing", mobileLabel: "Sharing" },
+      { key: "settings", screen: "settings", label: "Settings", mobileLabel: "Settings" },
+      ...(store.isOperator
+        ? [{ key: "operator", screen: "operator", label: "Operator", mobileLabel: "Operator" }]
+        : [])
+    ] as { key: string; screen: Screen; label: string; mobileLabel: string }[]
   );
 
   function measureIndicator() {
@@ -92,6 +95,8 @@
             <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></svg>
           {:else if item.key === "threads"}
             <svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h13" /><circle cx="19" cy="14" r="2.5" /></svg>
+          {:else if item.key === "peer-threads"}
+            <svg class="ic" viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.75" /><circle cx="6" cy="12" r="2.75" /><circle cx="18" cy="19" r="2.75" /><path d="m8.5 13.4 7 4.2M15.5 6.4l-7 4.2" /></svg>
           {:else if item.key === "sharing"}
             <svg class="ic" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>
           {:else if item.key === "settings"}
@@ -197,7 +202,7 @@
 </header>
 
 <nav class="tabbar">
-  {#each navItems.slice(0, 4) as item}
+  {#each navItems.slice(0, 5) as item}
     <a
       href={`#${item.screen}`}
       class:on={navKey === item.key}
@@ -210,12 +215,14 @@
         <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></svg>
       {:else if item.key === "threads"}
         <svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h13" /></svg>
+      {:else if item.key === "peer-threads"}
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.75" /><circle cx="6" cy="12" r="2.75" /><circle cx="18" cy="19" r="2.75" /><path d="m8.5 13.4 7 4.2M15.5 6.4l-7 4.2" /></svg>
       {:else if item.key === "sharing"}
         <svg class="ic" viewBox="0 0 24 24"><circle cx="9" cy="7" r="4" /><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /></svg>
       {:else}
         <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3" /></svg>
       {/if}
-      <span>{item.label}</span>
+      <span>{item.mobileLabel}</span>
     </a>
   {/each}
 </nav>

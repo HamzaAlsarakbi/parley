@@ -411,6 +411,13 @@ async fn execute_tool(
                         "thread.updated",
                         json!({ "address": tv.address }),
                     );
+                    if let Ok(grantees) = state.db.list_thread_grantee_ids(&auth.user.id, &tv.id) {
+                        for gid in grantees {
+                            state
+                                .events
+                                .publish_dashboard(&gid, "thread.updated", json!({}));
+                        }
+                    }
                     McpResponse::ok(
                         format!("Registered thread {}", tv.address),
                         json!({ "thread": tv }),
@@ -461,7 +468,11 @@ async fn execute_tool(
                 allow,
             ) {
                 Ok(()) => {
-                    if !allow {
+                    if allow {
+                        state
+                            .events
+                            .publish_dashboard(&grantee.id, "grant.updated", json!({}));
+                    } else {
                         state.events.publish_grant_revoked(&grantee.id);
                     }
                     McpResponse::ok(
