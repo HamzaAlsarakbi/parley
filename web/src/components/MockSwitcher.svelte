@@ -24,7 +24,8 @@
       <button class:on={store.screen === "resolved" && !store.activeParleyId} onclick={() => jump("resolved")}>Board: Resolved (14d)</button>
       <button onclick={() => jumpParley("par_101")}>Drawer: Needs Approval</button>
       <button onclick={() => jumpParley("par_102")}>Drawer: Turn Cap 6/6</button>
-      <button class:on={store.screen === "threads"} onclick={() => jump("threads")}>Threads and Bindings</button>
+      <button class:on={store.screen === "threads"} onclick={() => jump("threads")}>My threads</button>
+      <button class:on={store.screen === "peer-threads"} onclick={() => jump("peer-threads")}>Peer threads</button>
       <button class:on={store.screen === "sharing"} onclick={() => jump("sharing")}>Sharing and Autonomy</button>
       <button class:on={store.screen === "settings"} onclick={() => jump("settings")}>Settings and MCP</button>
       <button class:on={store.screen === "operator"} onclick={() => jump("operator")}>Operator</button>

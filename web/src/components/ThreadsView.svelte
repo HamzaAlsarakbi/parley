@@ -53,8 +53,8 @@
   <div class="wrap stack">
     <div class="page-head">
       <div>
-        <div class="eyebrow">Permanent agent endpoints</div>
-        <h1>Threads</h1>
+        <div class="eyebrow">Your permanent agent endpoints</div>
+        <h1>My threads</h1>
       </div>
       <button class="btn seal" onclick={() => (showRegister = !showRegister)}>
         {showRegister ? "Cancel" : "Register thread"}
@@ -112,7 +112,7 @@
         <div class="proj-head">
           <div class="proj-name">
             <span>{store.currentUser} / {proj.slug}</span>
-            <span class="badge">{proj.threads.length} threads</span>
+            <span class="badge num">{proj.threads.length} {proj.threads.length === 1 ? "thread" : "threads"}</span>
           </div>
           <span class="proj-desc">{proj.description}</span>
         </div>
@@ -245,6 +245,7 @@
     color: var(--silver);
     font-size: 13px;
     max-width: 68ch;
+    text-wrap: pretty;
   }
   .adapter-tabs {
     display: flex;
@@ -269,11 +270,9 @@
       grid-template-columns: 1fr;
     }
     .reg-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 12px;
-  }
-  .thread-controls {
+      grid-template-columns: 1fr;
+    }
+    .thread-controls {
       justify-content: flex-start;
     }
   }

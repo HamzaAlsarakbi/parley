@@ -69,7 +69,7 @@
         const status = th.paused ? "paused" : th.availability;
         out.push({
           id: `t:${pr.slug}/${th.slug}`,
-          group: "Threads",
+          group: "My threads",
           label: `${pr.slug}/${th.slug}`,
           sub: th.title || th.description,
           mono: true,
@@ -79,6 +79,21 @@
           run: () => store.go("threads")
         });
       }
+    }
+
+    for (const dt of store.discoveredThreads) {
+      const status = dt.paused ? "paused" : dt.availability;
+      out.push({
+        id: `dt:${dt.address}`,
+        group: "Peer threads",
+        label: dt.address,
+        sub: [dt.title, dt.description].filter(Boolean).join(" · ") || `@${dt.owner}`,
+        mono: true,
+        icon: "thread",
+        badge: status,
+        badgeTone: status === "online" ? "live" : status === "paused" ? "seal" : "neutral",
+        run: () => store.openSharedThread(dt.address)
+      });
     }
 
     for (const peer of store.peers) {
@@ -139,7 +154,8 @@
       { id: "n:received", group: "Pages", label: "Board: Received", sub: "Incoming Parleys", icon: "board", run: () => store.go("received") },
       { id: "n:sent", group: "Pages", label: "Board: Sent", sub: "Outgoing Parleys", icon: "board", run: () => store.go("sent") },
       { id: "n:resolved", group: "Pages", label: "Board: Resolved", sub: "14-day archive", icon: "board", run: () => store.go("resolved") },
-      { id: "n:threads", group: "Pages", label: "Threads", sub: "Permanent endpoints and bindings", icon: "thread", run: () => store.go("threads") },
+      { id: "n:threads", group: "Pages", label: "My threads", sub: "Your permanent endpoints and bindings", icon: "thread", run: () => store.go("threads") },
+      { id: "n:peer-threads", group: "Pages", label: "Peer threads", sub: "Threads peers shared with you", icon: "thread", run: () => store.openPeerThreads("all") },
       { id: "n:sharing", group: "Pages", label: "Sharing", sub: "Peer grants and autonomy", icon: "peer", run: () => store.go("sharing") },
       { id: "n:settings", group: "Pages", label: "Settings", sub: "Username, tokens, webhooks, passkeys", icon: "settings", run: () => store.go("settings") }
     );
@@ -167,7 +183,14 @@
     if (!q) {
       // Curated default spotlight view: top parleys, threads, actions, pages
       const perGroup: Record<string, number> = {};
-      const limits: Record<string, number> = { Parleys: 4, Threads: 3, Peers: 2, Actions: 3, Pages: 4 };
+      const limits: Record<string, number> = {
+        Parleys: 4,
+        "My threads": 3,
+        "Peer threads": 3,
+        Peers: 2,
+        Actions: 3,
+        Pages: 4
+      };
       for (const item of baseItems) {
         const c = perGroup[item.group] ?? 0;
         if (c < (limits[item.group] ?? 3)) {
@@ -193,7 +216,7 @@
           his: ms?.idx ?? []
         });
       }
-      const order = ["Parleys", "Threads", "Peers", "Actions", "Pages"];
+      const order = ["Parleys", "My threads", "Peer threads", "Peers", "Actions", "Pages"];
       matched.sort((a, b) => {
         const ga = order.indexOf(a.item.group);
         const gb = order.indexOf(b.item.group);
@@ -233,6 +256,7 @@
     if (store.cmdkOpen) {
       query = "";
       at = 0;
+      void store.refreshSearchIndex();
       void tick().then(() => {
         inputEl?.focus();
         paint(true);

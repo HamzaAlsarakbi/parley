@@ -4,6 +4,7 @@ use chrono::{Duration, Utc};
 use parley_server::auth::AppState;
 use parley_server::build_app;
 use parley_server::config::Config;
+use parley_server::events::BusEvent;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -1036,4 +1037,538 @@ fn dockerfile_copy_sources_are_not_dockerignored() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn discover_and_search_index_access_matrix() {
+    let (_dir, state) = test_state();
+    let operator = state.db.create_user("op", true).unwrap();
+    let owner = state.db.create_user("owner", false).unwrap();
+    let stranger = state.db.create_user("stranger", false).unwrap();
+    let thread_peer = state.db.create_user("tpeer", false).unwrap();
+    let proj_peer = state.db.create_user("ppeer", false).unwrap();
+    let all_peer = state.db.create_user("apeer", false).unwrap();
+    let overlap_peer = state.db.create_user("opeer", false).unwrap();
+
+    let (_, tok_op) = state.db.create_device_token(&operator.id, "op").unwrap();
+    let (_, tok_owner) = state.db.create_device_token(&owner.id, "owner").unwrap();
+    let (_, tok_stranger) = state
+        .db
+        .create_device_token(&stranger.id, "stranger")
+        .unwrap();
+    let (_, tok_tpeer) = state
+        .db
+        .create_device_token(&thread_peer.id, "tpeer")
+        .unwrap();
+    let (_, tok_ppeer) = state
+        .db
+        .create_device_token(&proj_peer.id, "ppeer")
+        .unwrap();
+    let (_, tok_apeer) = state.db.create_device_token(&all_peer.id, "apeer").unwrap();
+    let (_, tok_opeer) = state
+        .db
+        .create_device_token(&overlap_peer.id, "opeer")
+        .unwrap();
+
+    let app = build_app(state.clone());
+
+    // Unauthenticated denied on both endpoints
+    let (st, _) = req_json(&app, Method::GET, "/api/discover", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _) = req_json(&app, Method::GET, "/api/search-index", None, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Owner registers threads across two projects, including hostile HTML/script payloads
+    let hostile_title = "<script>alert(1)</script><img src=x onerror=alert(1)> \"'[]";
+    let hostile_desc = "desc <svg onload=alert(2)> [data-thread-address=\"x\"]";
+
+    for (proj, slug, title, desc) in [
+        ("alpha", "t1", hostile_title, hostile_desc),
+        ("alpha", "t2", "Alpha worker", "Second thread in alpha"),
+        ("beta", "b1", "Beta ops", "Thread in beta"),
+    ] {
+        let (st, _) = req_json(
+            &app,
+            Method::POST,
+            &format!("/api/projects/{proj}/threads"),
+            Some(&tok_owner),
+            Some(json!({ "slug": slug, "title": title, "description": desc })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    // Pause alpha/t2 and verify it stays visible with paused: true, availability: "paused"
+    let (st, _) = req_json(
+        &app,
+        Method::PATCH,
+        "/api/projects/alpha/threads/t2",
+        Some(&tok_owner),
+        Some(json!({ "paused": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Configure grants: single thread, project, all_threads, and overlapping (all three)
+    for body in [
+        json!({ "grantee": "tpeer", "scope": "thread", "project": "alpha", "thread": "t1", "grant": "allow" }),
+        json!({ "grantee": "ppeer", "scope": "project", "project": "alpha", "grant": "allow" }),
+        json!({ "grantee": "apeer", "scope": "all_threads", "grant": "allow" }),
+        json!({ "grantee": "opeer", "scope": "all_threads", "grant": "allow" }),
+        json!({ "grantee": "opeer", "scope": "project", "project": "alpha", "grant": "allow" }),
+        json!({ "grantee": "opeer", "scope": "thread", "project": "alpha", "thread": "t1", "grant": "allow" }),
+    ] {
+        let (st, _) = req_json(
+            &app,
+            Method::PUT,
+            "/api/sharing",
+            Some(&tok_owner),
+            Some(body),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    let addrs = |val: &Value, key: &str| -> Vec<String> {
+        val[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["address"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // Unrelated user sees nothing
+    let (st, d) = req_json(
+        &app,
+        Method::GET,
+        "/api/discover",
+        Some(&tok_stranger),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(addrs(&d, "threads").is_empty());
+    let (st, s) = req_json(
+        &app,
+        Method::GET,
+        "/api/search-index",
+        Some(&tok_stranger),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(addrs(&s, "discovered").is_empty());
+
+    // Operator without grants sees nothing from owner
+    let (st, d) = req_json(&app, Method::GET, "/api/discover", Some(&tok_op), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(addrs(&d, "threads").is_empty());
+    let (st, s) = req_json(&app, Method::GET, "/api/search-index", Some(&tok_op), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(addrs(&s, "discovered").is_empty());
+
+    // Owner sees own threads in search-index.projects only, never in discover or search-index.discovered
+    let (st, d) = req_json(&app, Method::GET, "/api/discover", Some(&tok_owner), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(addrs(&d, "threads").is_empty());
+    let (st, s) = req_json(
+        &app,
+        Method::GET,
+        "/api/search-index",
+        Some(&tok_owner),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(addrs(&s, "discovered").is_empty());
+    assert_eq!(s["projects"].as_array().unwrap().len(), 2);
+
+    // Single-thread grantee sees only owner/alpha/t1 with intact hostile payload strings
+    let (st, d) = req_json(&app, Method::GET, "/api/discover", Some(&tok_tpeer), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(addrs(&d, "threads"), vec!["owner/alpha/t1"]);
+    assert_eq!(d["threads"][0]["title"], hostile_title);
+    assert_eq!(d["threads"][0]["description"], hostile_desc);
+    let (st, s) = req_json(
+        &app,
+        Method::GET,
+        "/api/search-index",
+        Some(&tok_tpeer),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(addrs(&s, "discovered"), vec!["owner/alpha/t1"]);
+
+    // Project grantee sees alpha/t1 and paused alpha/t2, not beta/b1
+    let (st, d) = req_json(&app, Method::GET, "/api/discover", Some(&tok_ppeer), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        addrs(&d, "threads"),
+        vec!["owner/alpha/t1", "owner/alpha/t2"]
+    );
+    assert_eq!(d["threads"][1]["paused"], true);
+    assert_eq!(d["threads"][1]["availability"], "paused");
+    let (st, s) = req_json(
+        &app,
+        Method::GET,
+        "/api/search-index",
+        Some(&tok_ppeer),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        addrs(&s, "discovered"),
+        vec!["owner/alpha/t1", "owner/alpha/t2"]
+    );
+
+    // All-threads grantee sees all 3 threads
+    let (st, d) = req_json(&app, Method::GET, "/api/discover", Some(&tok_apeer), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        addrs(&d, "threads"),
+        vec!["owner/alpha/t1", "owner/alpha/t2", "owner/beta/b1"]
+    );
+
+    // Overlapping grants (all_threads + project + thread) deduplicate with zero duplicates
+    let (st, d) = req_json(&app, Method::GET, "/api/discover", Some(&tok_opeer), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        addrs(&d, "threads"),
+        vec!["owner/alpha/t1", "owner/alpha/t2", "owner/beta/b1"]
+    );
+    let (st, s) = req_json(
+        &app,
+        Method::GET,
+        "/api/search-index",
+        Some(&tok_opeer),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        addrs(&s, "discovered"),
+        vec!["owner/alpha/t1", "owner/alpha/t2", "owner/beta/b1"]
+    );
+
+    // Revoking single-thread grant removes it immediately
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        "/api/sharing",
+        Some(&tok_owner),
+        Some(json!({ "grantee": "tpeer", "scope": "thread", "project": "alpha", "thread": "t1", "grant": "revoke" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, d) = req_json(&app, Method::GET, "/api/discover", Some(&tok_tpeer), None).await;
+    assert!(addrs(&d, "threads").is_empty());
+    let (_, s) = req_json(
+        &app,
+        Method::GET,
+        "/api/search-index",
+        Some(&tok_tpeer),
+        None,
+    )
+    .await;
+    assert!(addrs(&s, "discovered").is_empty());
+
+    // Soft-deleting thread alpha/t2 removes it immediately for project and all-threads grantees
+    let (st, _) = req_json(
+        &app,
+        Method::DELETE,
+        "/api/projects/alpha/threads/t2",
+        Some(&tok_owner),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, d) = req_json(&app, Method::GET, "/api/discover", Some(&tok_ppeer), None).await;
+    assert_eq!(addrs(&d, "threads"), vec!["owner/alpha/t1"]);
+    let (_, s) = req_json(
+        &app,
+        Method::GET,
+        "/api/search-index",
+        Some(&tok_ppeer),
+        None,
+    )
+    .await;
+    assert_eq!(addrs(&s, "discovered"), vec!["owner/alpha/t1"]);
+
+    // Soft-deleting project beta removes beta/b1 immediately
+    let (st, _) = req_json(
+        &app,
+        Method::DELETE,
+        "/api/projects/beta",
+        Some(&tok_owner),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, d) = req_json(&app, Method::GET, "/api/discover", Some(&tok_apeer), None).await;
+    assert_eq!(addrs(&d, "threads"), vec!["owner/alpha/t1"]);
+    let (_, s) = req_json(
+        &app,
+        Method::GET,
+        "/api/search-index",
+        Some(&tok_apeer),
+        None,
+    )
+    .await;
+    assert_eq!(addrs(&s, "discovered"), vec!["owner/alpha/t1"]);
+}
+
+#[tokio::test]
+async fn sse_grant_and_thread_lifecycle_notifications() {
+    let (_dir, state) = test_state();
+    let owner = state.db.create_user("owner", false).unwrap();
+    let grantee = state.db.create_user("grantee", false).unwrap();
+    let stranger = state.db.create_user("stranger", false).unwrap();
+
+    let (_, tok_owner) = state.db.create_device_token(&owner.id, "owner").unwrap();
+    let app = build_app(state.clone());
+
+    let mut rx = state.events.subscribe();
+    let drain = |rx: &mut tokio::sync::broadcast::Receiver<BusEvent>| -> Vec<BusEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    };
+
+    let has_dashboard = |events: &[BusEvent], uid: &str, name: &str, expect_empty_payload: bool| {
+        events.iter().any(|ev| match ev {
+            BusEvent::Dashboard {
+                user_id,
+                event_name,
+                payload,
+            } => {
+                user_id == uid
+                    && event_name == name
+                    && (!expect_empty_payload || *payload == json!({}))
+            }
+            _ => false,
+        })
+    };
+    let has_revoked = |events: &[BusEvent], uid: &str| {
+        events.iter().any(|ev| match ev {
+            BusEvent::GrantRevoked { grantee_id } => grantee_id == uid,
+            _ => false,
+        })
+    };
+    let any_for_user = |events: &[BusEvent], uid: &str| {
+        events.iter().any(|ev| match ev {
+            BusEvent::Dashboard { user_id, .. } => user_id == uid,
+            BusEvent::GrantRevoked { grantee_id } => grantee_id == uid,
+            BusEvent::WatchDispatch { user_id, .. } => user_id == uid,
+            BusEvent::ParleyActivity { user_id, .. } => user_id == uid,
+        })
+    };
+
+    // Seed initial thread before granting
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/api/projects/proj1/threads",
+        Some(&tok_owner),
+        Some(json!({ "slug": "t1", "title": "Thread 1", "description": "desc" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let _ = drain(&mut rx);
+
+    // 1. PUT /api/sharing (allow) emits grant.updated with {} to grantee only
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        "/api/sharing",
+        Some(&tok_owner),
+        Some(json!({ "grantee": "grantee", "scope": "project", "project": "proj1", "grant": "allow" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let evs = drain(&mut rx);
+    assert!(has_dashboard(&evs, &grantee.id, "grant.updated", true));
+    assert!(!any_for_user(&evs, &stranger.id));
+
+    // 2. PUT /api/sharing (revoke) emits grant.revoked to grantee only
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        "/api/sharing",
+        Some(&tok_owner),
+        Some(json!({ "grantee": "grantee", "scope": "project", "project": "proj1", "grant": "revoke" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let evs = drain(&mut rx);
+    assert!(has_revoked(&evs, &grantee.id));
+    assert!(!any_for_user(&evs, &stranger.id));
+
+    // 3. MCP share_thread (allow) emits grant.updated with {} to grantee only
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok_owner),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "share_thread",
+                "arguments": {
+                    "grantee": "grantee",
+                    "scope": "project",
+                    "project": "proj1",
+                    "grant": "allow"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let evs = drain(&mut rx);
+    assert!(has_dashboard(&evs, &grantee.id, "grant.updated", true));
+    assert!(!any_for_user(&evs, &stranger.id));
+
+    // 4. POST /api/projects/{p}/threads emits thread.updated with {} to granted peer only
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/api/projects/proj1/threads",
+        Some(&tok_owner),
+        Some(json!({ "slug": "t2", "title": "Thread 2", "description": "desc 2" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let evs = drain(&mut rx);
+    assert!(has_dashboard(&evs, &owner.id, "thread.updated", false));
+    assert!(has_dashboard(&evs, &grantee.id, "thread.updated", true));
+    assert!(!any_for_user(&evs, &stranger.id));
+
+    // 5. MCP register_thread emits thread.updated with {} to granted peer only
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok_owner),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "register_thread",
+                "arguments": {
+                    "project": "proj1",
+                    "thread": "t3",
+                    "title": "Thread 3",
+                    "description": "desc 3"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let evs = drain(&mut rx);
+    assert!(has_dashboard(&evs, &owner.id, "thread.updated", false));
+    assert!(has_dashboard(&evs, &grantee.id, "thread.updated", true));
+    assert!(!any_for_user(&evs, &stranger.id));
+
+    // 6. PATCH /api/projects/{p}/threads/{t} emits thread.availability with {} to granted peer only
+    let (st, _) = req_json(
+        &app,
+        Method::PATCH,
+        "/api/projects/proj1/threads/t2",
+        Some(&tok_owner),
+        Some(json!({ "paused": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let evs = drain(&mut rx);
+    assert!(has_dashboard(&evs, &owner.id, "thread.availability", false));
+    assert!(has_dashboard(
+        &evs,
+        &grantee.id,
+        "thread.availability",
+        true
+    ));
+    assert!(!any_for_user(&evs, &stranger.id));
+
+    // 7. DELETE /api/projects/{p}/threads/{t} emits thread.updated with {} to owner and granted peer only
+    let (st, _) = req_json(
+        &app,
+        Method::DELETE,
+        "/api/projects/proj1/threads/t2",
+        Some(&tok_owner),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let evs = drain(&mut rx);
+    assert!(has_dashboard(&evs, &owner.id, "thread.updated", true));
+    assert!(has_dashboard(&evs, &grantee.id, "thread.updated", true));
+    assert!(!any_for_user(&evs, &stranger.id));
+
+    // 8. DELETE /api/projects/{p} emits thread.updated with {} to owner and granted peers (project + thread grants) only
+    let thread_only_grantee = state.db.create_user("tgrantee", false).unwrap();
+    let (st, _) = req_json(
+        &app,
+        Method::PUT,
+        "/api/sharing",
+        Some(&tok_owner),
+        Some(json!({ "grantee": "tgrantee", "scope": "thread", "project": "proj1", "thread": "t1", "grant": "allow" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let _ = drain(&mut rx);
+
+    let (st, _) = req_json(
+        &app,
+        Method::DELETE,
+        "/api/projects/proj1",
+        Some(&tok_owner),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let evs = drain(&mut rx);
+    assert!(has_dashboard(&evs, &owner.id, "thread.updated", true));
+    assert!(has_dashboard(&evs, &grantee.id, "thread.updated", true));
+    assert!(has_dashboard(
+        &evs,
+        &thread_only_grantee.id,
+        "thread.updated",
+        true
+    ));
+    assert!(!any_for_user(&evs, &stranger.id));
+
+    // 9. MCP share_thread (revoke) emits grant.revoked to grantee only
+    let (st, _) = req_json(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(&tok_owner),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "share_thread",
+                "arguments": {
+                    "grantee": "grantee",
+                    "scope": "all_threads",
+                    "grant": "revoke"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let evs = drain(&mut rx);
+    assert!(has_revoked(&evs, &grantee.id));
+    assert!(!any_for_user(&evs, &stranger.id));
 }

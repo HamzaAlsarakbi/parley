@@ -1254,6 +1254,72 @@ impl Db {
         }))
     }
 
+    pub fn find_owned_thread_id(
+        &self,
+        owner_id: &str,
+        project_slug: &str,
+        thread_slug: &str,
+    ) -> Result<Option<String>> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT t.id FROM threads t
+             JOIN projects p ON p.id = t.project_id
+             WHERE p.owner_id = ?1 AND p.slug = ?2 AND t.slug = ?3
+               AND p.deleted_at IS NULL AND t.deleted_at IS NULL",
+            params![owner_id, project_slug, thread_slug],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_thread_grantee_ids(&self, owner_id: &str, thread_id: &str) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT g.grantee_id
+             FROM share_grants g
+             JOIN threads t ON t.id = ?2 AND t.deleted_at IS NULL
+             JOIN projects p ON p.id = t.project_id AND p.owner_id = ?1 AND p.deleted_at IS NULL
+             WHERE g.owner_id = ?1
+               AND g.grantee_id != ?1
+               AND (
+                   g.scope = 'all_threads'
+                   OR (g.scope = 'project' AND g.project_id = t.project_id)
+                   OR (g.scope = 'thread' AND g.thread_id = ?2)
+               )",
+        )?;
+        let rows = stmt
+            .query_map(params![owner_id, thread_id], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_project_grantee_ids(
+        &self,
+        owner_id: &str,
+        project_slug: &str,
+    ) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT g.grantee_id
+             FROM share_grants g
+             JOIN projects p ON p.owner_id = ?1 AND p.slug = ?2 AND p.deleted_at IS NULL
+             WHERE g.owner_id = ?1
+               AND g.grantee_id != ?1
+               AND (
+                   g.scope = 'all_threads'
+                   OR (g.scope = 'project' AND g.project_id = p.id)
+                   OR (g.scope = 'thread' AND g.thread_id IN (
+                       SELECT id FROM threads WHERE project_id = p.id AND deleted_at IS NULL
+                   ))
+               )",
+        )?;
+        let rows = stmt
+            .query_map(params![owner_id, project_slug], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn soft_delete_thread(
         &self,
         owner_id: &str,
