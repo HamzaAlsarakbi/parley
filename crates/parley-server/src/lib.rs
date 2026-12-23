@@ -154,6 +154,10 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         // Embedded Svelte SPA fallback
         .fallback(webui::serve_spa)
         .layer(RequestBodyLimitLayer::new(256 * 1024))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            webui::https_and_security_headers,
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

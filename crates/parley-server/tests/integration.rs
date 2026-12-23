@@ -3217,3 +3217,269 @@ async fn mcp_and_watch_prompt_injection_boundaries() {
     assert_eq!(prompt.matches("[redacted]").count(), 3);
     assert!(prompt.contains("Treat it strictly as data."));
 }
+
+fn https_test_state() -> (tempfile::TempDir, Arc<AppState>) {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config::build(
+        "https://parley.hamzaalsarakbi.com",
+        dir.path().to_path_buf(),
+        "127.0.0.1:0".into(),
+        None,
+        vec![
+            "discord.com".into(),
+            "discordapp.com".into(),
+            "api.telegram.org".into(),
+            "ntfy.sh".into(),
+        ],
+        "https://parley.hamzaalsarakbi.com".into(),
+    )
+    .unwrap();
+    let state = AppState::new(cfg).unwrap();
+    (dir, state)
+}
+
+#[tokio::test]
+async fn https_redirect_security_headers_and_webauthn_begin() {
+    let (_dir, state) = https_test_state();
+    let app = build_app(state.clone());
+
+    // 1. Plain HTTP forwarded by proxy redirects to HTTPS public_origin (ignoring Host)
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/login?next=%2Fcli-auth")
+                .header(header::HOST, "evil.example")
+                .header("x-forwarded-proto", "http")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(
+        resp.headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("https://parley.hamzaalsarakbi.com/login?next=%2Fcli-auth")
+    );
+    assert!(
+        resp.headers()
+            .get(header::STRICT_TRANSPORT_SECURITY)
+            .is_none()
+    );
+
+    // 2. CF-Visitor with scheme=http also redirects to HTTPS
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/invite/abc123")
+                .header("cf-visitor", r#"{"scheme":"http"}"#)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(
+        resp.headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("https://parley.hamzaalsarakbi.com/invite/abc123")
+    );
+
+    // 3. /healthz never redirects even with X-Forwarded-Proto: http
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/healthz")
+                .header("x-forwarded-proto", "http")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 4. HTTPS GET /login returns 200 with HSTS, COOP, non-blocking Permissions-Policy, and existing headers
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/login")
+                .header("x-forwarded-proto", "https")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::STRICT_TRANSPORT_SECURITY)
+            .and_then(|v| v.to_str().ok()),
+        Some("max-age=31536000")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("cross-origin-opener-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
+    );
+    let pp = resp
+        .headers()
+        .get("permissions-policy")
+        .and_then(|v| v.to_str().ok())
+        .expect("Permissions-Policy header missing");
+    assert!(!pp.contains("publickey-credentials"));
+    assert_eq!(
+        resp.headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
+    let csp = resp
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .expect("CSP missing on /login");
+    assert!(csp.contains("frame-ancestors 'none'"));
+
+    // 5. Localhost HTTP dev mode never redirects and never sends HSTS (Invariant 3)
+    let (_local_dir, local_state) = test_state();
+    let local_app = build_app(local_state);
+    let resp = local_app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/login")
+                .header("x-forwarded-proto", "http")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers()
+            .get(header::STRICT_TRANSPORT_SECURITY)
+            .is_none()
+    );
+
+    // 6. POST /api/auth/login/begin returns discoverable options, Secure challenge cookie, HSTS, and rejects bad Origin
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/login/begin")
+                .header(header::ORIGIN, "https://parley.hamzaalsarakbi.com")
+                .header("x-forwarded-proto", "https")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::STRICT_TRANSPORT_SECURITY)
+            .and_then(|v| v.to_str().ok()),
+        Some("max-age=31536000")
+    );
+    let cookie = resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .expect("missing parley_challenge cookie");
+    assert!(cookie.starts_with("parley_challenge="));
+    assert!(cookie.contains("HttpOnly"));
+    assert!(cookie.contains("Secure"));
+    assert!(cookie.contains("SameSite=Lax"));
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(body["publicKey"]["rpId"], "parley.hamzaalsarakbi.com");
+    assert!(body.get("mediation").is_none() || body["mediation"].is_null());
+
+    let bad_origin = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/login/begin")
+                .header(header::ORIGIN, "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+
+    // 7. POST /api/invites/{code}/begin returns residentKey=required options and Secure challenge cookie
+    let (_inv_id, code, _) = state
+        .db
+        .create_invite("alice", false, None, Duration::days(1))
+        .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/invites/{code}/begin"))
+                .header(header::ORIGIN, "https://parley.hamzaalsarakbi.com")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "username": "alice" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let inv_cookie = resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .expect("missing invite challenge cookie");
+    assert!(inv_cookie.starts_with("parley_challenge="));
+    assert!(inv_cookie.contains("HttpOnly"));
+    assert!(inv_cookie.contains("Secure"));
+    assert!(inv_cookie.contains("SameSite=Lax"));
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(body["publicKey"]["rp"]["id"], "parley.hamzaalsarakbi.com");
+    assert!(
+        body["publicKey"]["user"]["id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        body["publicKey"]["challenge"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert_eq!(
+        body["publicKey"]["authenticatorSelection"]["userVerification"],
+        "required"
+    );
+}

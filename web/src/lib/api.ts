@@ -1,3 +1,13 @@
+import {
+  decodeCreationOptions,
+  decodeRequestOptions,
+  ensureWebAuthn,
+  formatWebAuthnError,
+  serializeAssertion,
+  serializeRegistration,
+  type RawChallengeOpts
+} from "./webauthn";
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -46,109 +56,19 @@ export async function apiFetch<T = unknown>(
   return data as T;
 }
 
-// ==================== WEBAUTHN BASE64URL HELPERS ====================
-
-function b64uToBuf(b64u: string): ArrayBuffer {
-  const pad = b64u.length % 4 === 0 ? "" : "=".repeat(4 - (b64u.length % 4));
-  const b64 = (b64u + pad).replace(/-/g, "+").replace(/_/g, "/");
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes.buffer;
-}
-
-function bufToB64u(buf: ArrayBuffer | Uint8Array): string {
-  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
-  }
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-interface RawChallengeOpts {
-  publicKey: Record<string, unknown>;
-}
-
-function decodeCreationOptions(raw: RawChallengeOpts): CredentialCreationOptions {
-  const pk = raw.publicKey;
-  const user = pk.user as Record<string, unknown>;
-  const exclude = (pk.excludeCredentials as Array<Record<string, unknown>> | undefined) ?? [];
-
-  return {
-    publicKey: {
-      ...(pk as unknown as PublicKeyCredentialCreationOptions),
-      challenge: b64uToBuf(String(pk.challenge)),
-      user: {
-        ...(user as unknown as PublicKeyCredentialUserEntity),
-        id: b64uToBuf(String(user.id))
-      },
-      excludeCredentials: exclude.map((c) => ({
-        ...(c as unknown as PublicKeyCredentialDescriptor),
-        id: b64uToBuf(String(c.id))
-      }))
-    }
-  };
-}
-
-function decodeRequestOptions(raw: RawChallengeOpts): CredentialRequestOptions {
-  const pk = raw.publicKey;
-  const allow = (pk.allowCredentials as Array<Record<string, unknown>> | undefined) ?? [];
-
-  return {
-    publicKey: {
-      ...(pk as unknown as PublicKeyCredentialRequestOptions),
-      challenge: b64uToBuf(String(pk.challenge)),
-      allowCredentials: allow.map((c) => ({
-        ...(c as unknown as PublicKeyCredentialDescriptor),
-        id: b64uToBuf(String(c.id))
-      }))
-    }
-  };
-}
-
-function serializeRegistration(cred: PublicKeyCredential): Record<string, unknown> {
-  const resp = cred.response as AuthenticatorAttestationResponse;
-  return {
-    id: cred.id,
-    rawId: bufToB64u(cred.rawId),
-    type: cred.type,
-    response: {
-      clientDataJSON: bufToB64u(resp.clientDataJSON),
-      attestationObject: bufToB64u(resp.attestationObject)
-    },
-    extensions: cred.getClientExtensionResults?.() ?? {}
-  };
-}
-
-function serializeAssertion(cred: PublicKeyCredential): Record<string, unknown> {
-  const resp = cred.response as AuthenticatorAssertionResponse;
-  return {
-    id: cred.id,
-    rawId: bufToB64u(cred.rawId),
-    type: cred.type,
-    response: {
-      clientDataJSON: bufToB64u(resp.clientDataJSON),
-      authenticatorData: bufToB64u(resp.authenticatorData),
-      signature: bufToB64u(resp.signature),
-      userHandle: resp.userHandle ? bufToB64u(resp.userHandle) : null
-    },
-    extensions: cred.getClientExtensionResults?.() ?? {}
-  };
-}
-
-function ensureWebAuthn() {
-  if (typeof window === "undefined" || !window.PublicKeyCredential || !navigator.credentials) {
-    throw new Error("Passkeys require a modern browser on HTTPS or localhost.");
-  }
-}
+// ==================== WEBAUTHN FLOWS ====================
 
 export async function webauthnLogin(): Promise<{ user: { username: string; operator: boolean } }> {
-  ensureWebAuthn();
+  ensureWebAuthn("get");
   const begin = await apiFetch<RawChallengeOpts>("/api/auth/login/begin", { method: "POST" });
-  const cred = (await navigator.credentials.get(decodeRequestOptions(begin))) as PublicKeyCredential | null;
+  let cred: PublicKeyCredential | null;
+  try {
+    cred = (await navigator.credentials.get(
+      decodeRequestOptions(begin)
+    )) as PublicKeyCredential | null;
+  } catch (err) {
+    throw formatWebAuthnError(err, "get");
+  }
   if (!cred) throw new Error("Passkey sign-in was cancelled.");
   return apiFetch("/api/auth/login/finish", {
     method: "POST",
@@ -160,14 +80,19 @@ export async function webauthnAcceptInvite(
   code: string,
   username: string
 ): Promise<{ user: { username: string; operator: boolean } }> {
-  ensureWebAuthn();
+  ensureWebAuthn("create");
   const begin = await apiFetch<RawChallengeOpts>(`/api/invites/${encodeURIComponent(code)}/begin`, {
     method: "POST",
     body: JSON.stringify({ username })
   });
-  const cred = (await navigator.credentials.create(
-    decodeCreationOptions(begin)
-  )) as PublicKeyCredential | null;
+  let cred: PublicKeyCredential | null;
+  try {
+    cred = (await navigator.credentials.create(
+      decodeCreationOptions(begin)
+    )) as PublicKeyCredential | null;
+  } catch (err) {
+    throw formatWebAuthnError(err, "create");
+  }
   if (!cred) throw new Error("Passkey registration was cancelled.");
   return apiFetch(`/api/invites/${encodeURIComponent(code)}/finish`, {
     method: "POST",
@@ -178,13 +103,18 @@ export async function webauthnAcceptInvite(
 export async function webauthnResetPasskey(
   code: string
 ): Promise<{ user: { username: string; operator: boolean } }> {
-  ensureWebAuthn();
+  ensureWebAuthn("create");
   const begin = await apiFetch<RawChallengeOpts>(`/api/resets/${encodeURIComponent(code)}/begin`, {
     method: "POST"
   });
-  const cred = (await navigator.credentials.create(
-    decodeCreationOptions(begin)
-  )) as PublicKeyCredential | null;
+  let cred: PublicKeyCredential | null;
+  try {
+    cred = (await navigator.credentials.create(
+      decodeCreationOptions(begin)
+    )) as PublicKeyCredential | null;
+  } catch (err) {
+    throw formatWebAuthnError(err, "create");
+  }
   if (!cred) throw new Error("Passkey registration was cancelled.");
   return apiFetch(`/api/resets/${encodeURIComponent(code)}/finish`, {
     method: "POST",
@@ -193,14 +123,19 @@ export async function webauthnResetPasskey(
 }
 
 export async function webauthnAddPasskey(name: string): Promise<{ ok: boolean }> {
-  ensureWebAuthn();
+  ensureWebAuthn("create");
   const begin = await apiFetch<RawChallengeOpts>("/api/me/passkeys/begin", {
     method: "POST",
     body: JSON.stringify({ name })
   });
-  const cred = (await navigator.credentials.create(
-    decodeCreationOptions(begin)
-  )) as PublicKeyCredential | null;
+  let cred: PublicKeyCredential | null;
+  try {
+    cred = (await navigator.credentials.create(
+      decodeCreationOptions(begin)
+    )) as PublicKeyCredential | null;
+  } catch (err) {
+    throw formatWebAuthnError(err, "create");
+  }
   if (!cred) throw new Error("Passkey creation was cancelled.");
   return apiFetch("/api/me/passkeys/finish", {
     method: "POST",
