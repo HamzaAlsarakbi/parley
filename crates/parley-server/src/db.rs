@@ -1131,47 +1131,89 @@ impl Db {
         thread_slug: &str,
         title: &str,
         description: &str,
-        default_autonomy: AutonomyMode,
-        default_max_turns: i64,
+        default_autonomy: Option<AutonomyMode>,
+        default_max_turns: Option<i64>,
     ) -> Result<ThreadView> {
         let project_id = self.upsert_project(owner_id, project_slug, "")?;
         let conn = self.lock();
         let now = Utc::now();
         let now_s = fmt_dt(now);
 
-        let existing: Option<(String, bool, Option<String>)> = conn
+        let existing: Option<(String, bool, Option<String>, String, i64)> = conn
             .query_row(
-                "SELECT id, paused, last_seen_at FROM threads WHERE project_id = ?1 AND slug = ?2 AND deleted_at IS NULL",
+                "SELECT id, paused, last_seen_at, default_autonomy, default_max_turns FROM threads WHERE project_id = ?1 AND slug = ?2 AND deleted_at IS NULL",
                 params![project_id, thread_slug],
-                |r| Ok((r.get(0)?, r.get::<_, i32>(1)? != 0, r.get(2)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get::<_, i32>(1)? != 0,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                    ))
+                },
             )
             .optional()?;
 
-        let (id, paused, last_seen_at) = if let Some((id, paused, seen)) = existing {
+        let (id, paused, last_seen_at, effective_auto, effective_max) = if let Some((
+            id,
+            paused,
+            seen,
+            cur_auto,
+            cur_max,
+        )) = existing
+        {
+            let effective_auto = default_autonomy
+                .unwrap_or_else(|| AutonomyMode::parse(&cur_auto).unwrap_or(AutonomyMode::Approve));
+            let effective_max = default_max_turns.unwrap_or(cur_max);
             conn.execute(
-                "UPDATE threads SET title = ?1, description = ?2, default_autonomy = ?3, default_max_turns = ?4, updated_at = ?5 WHERE id = ?6",
-                params![title, description, default_autonomy.as_str(), default_max_turns, now_s, id],
-            )?;
-            (id, paused, seen.map(|s| parse_dt(&s)))
+                    "UPDATE threads SET title = ?1, description = ?2, default_autonomy = ?3, default_max_turns = ?4, updated_at = ?5 WHERE id = ?6",
+                    params![
+                        title,
+                        description,
+                        effective_auto.as_str(),
+                        effective_max,
+                        now_s,
+                        id
+                    ],
+                )?;
+            (
+                id,
+                paused,
+                seen.map(|s| parse_dt(&s)),
+                effective_auto,
+                effective_max,
+            )
         } else {
             let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM threads t JOIN projects p ON p.id = t.project_id WHERE p.owner_id = ?1 AND t.deleted_at IS NULL",
-                params![owner_id],
-                |r| r.get(0),
-            )?;
+                    "SELECT COUNT(*) FROM threads t JOIN projects p ON p.id = t.project_id WHERE p.owner_id = ?1 AND t.deleted_at IS NULL",
+                    params![owner_id],
+                    |r| r.get(0),
+                )?;
             if count >= parley_core::MAX_THREADS_PER_USER {
                 anyhow::bail!(
                     "Maximum active threads per user ({}) reached",
                     parley_core::MAX_THREADS_PER_USER
                 );
             }
+            let effective_auto = default_autonomy.unwrap_or(AutonomyMode::Approve);
+            let effective_max = default_max_turns.unwrap_or(parley_core::DEFAULT_MAX_TURNS);
             let id = format!("thr_{}", Uuid::new_v4().simple());
             conn.execute(
-                "INSERT INTO threads (id, project_id, slug, title, description, default_autonomy, default_max_turns, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-                params![id, project_id, thread_slug, title, description, default_autonomy.as_str(), default_max_turns, now_s],
-            )?;
-            (id, false, None)
+                    "INSERT INTO threads (id, project_id, slug, title, description, default_autonomy, default_max_turns, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                    params![
+                        id,
+                        project_id,
+                        thread_slug,
+                        title,
+                        description,
+                        effective_auto.as_str(),
+                        effective_max,
+                        now_s
+                    ],
+                )?;
+            (id, false, None, effective_auto, effective_max)
         };
 
         Ok(ThreadView {
@@ -1184,8 +1226,8 @@ impl Db {
             description: description.to_string(),
             paused,
             availability: compute_availability(paused, last_seen_at),
-            default_autonomy,
-            default_max_turns,
+            default_autonomy: effective_auto,
+            default_max_turns: effective_max,
             last_seen_at,
         })
     }
@@ -2397,10 +2439,8 @@ impl Db {
 
         let mut dispatch: Option<(String, WatchDispatchEvent)> = None;
         if state == MessageState::Sent {
-            let new_auto_turns = if is_human_web {
-                0
-            } else if side == Side::Target {
-                auto_turns + 1
+            let new_auto_turns = if side == Side::Target {
+                if is_human_web { 0 } else { auto_turns + 1 }
             } else {
                 auto_turns
             };
@@ -2529,24 +2569,44 @@ impl Db {
         let final_body = edited_body.unwrap_or(&cur_body);
         let now_s = fmt_dt(Utc::now());
 
+        let (req_uid, req_tid, target_uid, target_tid, subject, auto_turns_used, max_turns): (
+            String,
+            Option<String>,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+        ) = tx.query_row(
+            "SELECT pr.requester_user_id, pr.requester_thread_id, p.owner_id, pr.target_thread_id, pr.subject, pr.auto_turns_used, pr.max_turns
+             FROM parleys pr JOIN threads t ON t.id = pr.target_thread_id JOIN projects p ON p.id = t.project_id
+             WHERE pr.id = ?1",
+            params![parley_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )?;
+        let new_auto_turns = if side == Side::Target {
+            0
+        } else {
+            auto_turns_used
+        };
+
         tx.execute(
             "UPDATE messages SET body = ?1, state = 'sent', hold_reason = NULL, sent_at = ?2 WHERE id = ?3",
             params![final_body, now_s, msg_id],
         )?;
-        // Approving a draft resets auto_turns_used to 0 and advances turn_owner
         tx.execute(
-            "UPDATE parleys SET phase = 'open', turn_owner = ?1, auto_turns_used = 0, updated_at = ?2 WHERE id = ?3",
-            params![side.opposite().as_str(), now_s, parley_id],
-        )?;
-
-        let (req_uid, req_tid, target_uid, target_tid, subject, max_turns): (
-            String, Option<String>, String, String, String, i64,
-        ) = tx.query_row(
-            "SELECT pr.requester_user_id, pr.requester_thread_id, p.owner_id, pr.target_thread_id, pr.subject, pr.max_turns
-             FROM parleys pr JOIN threads t ON t.id = pr.target_thread_id JOIN projects p ON p.id = t.project_id
-             WHERE pr.id = ?1",
-            params![parley_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            "UPDATE parleys SET phase = 'open', turn_owner = ?1, auto_turns_used = ?2, updated_at = ?3 WHERE id = ?4",
+            params![side.opposite().as_str(), new_auto_turns, now_s, parley_id],
         )?;
         let author_username: String = tx.query_row(
             "SELECT username FROM users WHERE id = ?1",
@@ -2581,10 +2641,23 @@ impl Db {
             if let Some((u_name, p_slug, t_slug)) = info {
                 let addr = format!("{u_name}/{p_slug}/{t_slug}");
                 tx.execute(
-                        "INSERT INTO watch_events (user_id, parley_id, msg_seq, thread_address, project_slug, thread_slug, sender_username, subject, body, turn_count, max_turns, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11)",
-                        params![other_user_id, parley_id, seq, addr, p_slug, t_slug, author_username, subject, final_body, max_turns, now_s],
-                    )?;
+                    "INSERT INTO watch_events (user_id, parley_id, msg_seq, thread_address, project_slug, thread_slug, sender_username, subject, body, turn_count, max_turns, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![
+                        other_user_id,
+                        parley_id,
+                        seq,
+                        addr,
+                        p_slug,
+                        t_slug,
+                        author_username,
+                        subject,
+                        final_body,
+                        new_auto_turns,
+                        max_turns,
+                        now_s
+                    ],
+                )?;
                 let event_id = tx.last_insert_rowid();
                 dispatch = Some((
                     other_user_id.clone(),
@@ -2598,7 +2671,7 @@ impl Db {
                         sender: author_username,
                         subject,
                         body: final_body.to_string(),
-                        turn_count: 0,
+                        turn_count: new_auto_turns,
                         max_turns,
                     },
                 ));

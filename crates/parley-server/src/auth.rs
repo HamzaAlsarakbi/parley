@@ -138,8 +138,10 @@ impl FromRequestParts<Arc<AppState>> for AuthUser {
             .headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
-            && let Some(token) = auth_hdr.strip_prefix("Bearer ").map(str::trim)
+            && let Some((scheme, rest)) = auth_hdr.trim().split_once(' ')
+            && scheme.eq_ignore_ascii_case("Bearer")
         {
+            let token = rest.trim();
             if let Some((user, device_id)) = state.db.lookup_device_token(token)? {
                 return Ok(AuthUser {
                     user,
@@ -188,6 +190,26 @@ impl FromRequestParts<Arc<AppState>> for AuthUser {
 }
 
 #[derive(Debug, Clone)]
+pub struct SessionUser(pub AuthUser);
+
+impl FromRequestParts<Arc<AppState>> for SessionUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let auth = AuthUser::from_request_parts(parts, state).await?;
+        if auth.is_bearer {
+            return Err(ApiError::Forbidden(
+                "Browser session required; device tokens are not permitted on this endpoint".into(),
+            ));
+        }
+        Ok(SessionUser(auth))
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct OperatorUser(pub AuthUser);
 
 impl FromRequestParts<Arc<AppState>> for OperatorUser {
@@ -197,7 +219,7 @@ impl FromRequestParts<Arc<AppState>> for OperatorUser {
         parts: &mut Parts,
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
-        let auth = AuthUser::from_request_parts(parts, state).await?;
+        let SessionUser(auth) = SessionUser::from_request_parts(parts, state).await?;
         if !auth.user.operator {
             return Err(ApiError::Forbidden("Operator role required".into()));
         }

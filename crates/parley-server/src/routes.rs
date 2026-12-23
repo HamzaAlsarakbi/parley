@@ -1,5 +1,5 @@
 use crate::auth::{
-    AppState, AuthUser, OperatorUser, PendingChallenge, check_origin_for_public_post,
+    AppState, AuthUser, OperatorUser, PendingChallenge, SessionUser, check_origin_for_public_post,
     extract_cookie,
 };
 use crate::db::random_token;
@@ -116,7 +116,10 @@ pub async fn login_finish(
     ))
 }
 
-pub async fn logout(State(state): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Response> {
+pub async fn logout(
+    State(state): State<Arc<AppState>>,
+    SessionUser(auth): SessionUser,
+) -> ApiResult<Response> {
     if let Some(raw) = auth.raw_session {
         state.db.delete_session(&raw)?;
     }
@@ -265,6 +268,10 @@ pub async fn reset_begin(
     Path(code): Path<String>,
 ) -> ApiResult<Response> {
     check_origin_for_public_post(&headers, &state)?;
+    let ip = state.client_ip(&headers);
+    if !state.limiter.check_reset(&ip) {
+        return Err(ApiError::RateLimited);
+    }
     let Some((reset_id, user_id, username)) = state.db.lookup_reset(&code)? else {
         return Err(ApiError::NotFound(
             "Reset link is invalid or expired".into(),
@@ -354,7 +361,7 @@ pub struct RenameUsernameReq {
 
 pub async fn rename_me(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Json(req): Json<RenameUsernameReq>,
 ) -> ApiResult<Json<Value>> {
     let next = req.username.trim().to_ascii_lowercase();
@@ -383,7 +390,7 @@ pub async fn rename_me(
 
 pub async fn list_passkeys(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
 ) -> ApiResult<Json<Value>> {
     let passkeys = state.db.list_passkeys(&auth.user.id)?;
     Ok(Json(json!({ "passkeys": passkeys })))
@@ -396,7 +403,7 @@ pub struct AddPasskeyBeginReq {
 
 pub async fn add_passkey_begin(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Json(req): Json<AddPasskeyBeginReq>,
 ) -> ApiResult<Response> {
     let name = req
@@ -432,7 +439,7 @@ pub async fn add_passkey_begin(
 pub async fn add_passkey_finish(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Json(cred): Json<RegisterPublicKeyCredential>,
 ) -> ApiResult<Json<Value>> {
     let key = extract_cookie(&headers, CHALLENGE_COOKIE)
@@ -460,7 +467,7 @@ pub async fn add_passkey_finish(
 
 pub async fn delete_passkey(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     match state.db.delete_passkey(&auth.user.id, &id)? {
@@ -477,7 +484,7 @@ pub async fn delete_passkey(
 
 pub async fn list_devices(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
 ) -> ApiResult<Json<Value>> {
     let devices = state.db.list_devices(&auth.user.id)?;
     Ok(Json(json!({ "devices": devices })))
@@ -490,7 +497,7 @@ pub struct CreateDeviceReq {
 
 pub async fn create_device(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Json(req): Json<CreateDeviceReq>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let name = req.name.trim();
@@ -513,7 +520,7 @@ pub struct RenameDeviceReq {
 
 pub async fn rename_device(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path(id): Path<String>,
     Json(req): Json<RenameDeviceReq>,
 ) -> ApiResult<Json<Value>> {
@@ -532,7 +539,7 @@ pub async fn rename_device(
 
 pub async fn revoke_device(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     if state.db.revoke_device(&auth.user.id, &id)? {
@@ -555,7 +562,7 @@ pub async fn get_news(
 
 pub async fn mark_news_seen(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
 ) -> ApiResult<Json<Value>> {
     state
         .db
@@ -571,7 +578,7 @@ pub struct FeedbackReq {
 
 pub async fn post_feedback(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Json(req): Json<FeedbackReq>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     if !state.limiter.check(
@@ -638,7 +645,7 @@ pub struct CliApproveReq {
 
 pub async fn cli_approve(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Json(req): Json<CliApproveReq>,
 ) -> ApiResult<Json<Value>> {
     if state.db.approve_cli_auth(&req.code, &auth.user.id)? {
@@ -697,7 +704,7 @@ pub async fn upsert_project(
 
 pub async fn delete_project(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path(slug): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let grantees = state.db.list_project_grantee_ids(&auth.user.id, &slug)?;
@@ -732,11 +739,22 @@ pub async fn upsert_thread(
     Path(project): Path<String>,
     Json(req): Json<UpsertThreadReq>,
 ) -> ApiResult<Json<Value>> {
+    if !state.limiter.check_thread_registration(&auth.user.id) {
+        return Err(ApiError::RateLimited);
+    }
+    if auth.is_bearer && (req.default_autonomy.is_some() || req.default_max_turns.is_some()) {
+        return Err(ApiError::Forbidden(
+            "Autonomy and turn-cap settings require a browser session".into(),
+        ));
+    }
     validate_slug("project", &project)?;
     validate_slug("thread", &req.slug)?;
     let title = validate_title(&req.title)?;
     let desc = validate_description(&req.description)?;
-    let max_turns = validate_max_turns(req.default_max_turns.unwrap_or(DEFAULT_MAX_TURNS))?;
+    let max_turns = match req.default_max_turns {
+        Some(v) => Some(validate_max_turns(v)?),
+        None => None,
+    };
     let tv = state.db.upsert_thread(
         &auth.user.id,
         &auth.user.username,
@@ -744,7 +762,7 @@ pub async fn upsert_thread(
         &req.slug,
         &title,
         &desc,
-        req.default_autonomy.unwrap_or(AutonomyMode::Approve),
+        req.default_autonomy,
         max_turns,
     )?;
     state.events.publish_dashboard(
@@ -771,7 +789,7 @@ pub struct PatchThreadReq {
 
 pub async fn patch_thread(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path((project, thread)): Path<(String, String)>,
     Json(req): Json<PatchThreadReq>,
 ) -> ApiResult<Json<Value>> {
@@ -817,7 +835,7 @@ pub async fn patch_thread(
 
 pub async fn delete_thread(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path((project, thread)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     let grantees = match state
@@ -891,6 +909,9 @@ pub async fn put_sharing(
     auth: AuthUser,
     Json(req): Json<PutSharingReq>,
 ) -> ApiResult<Json<Value>> {
+    if !state.limiter.check_sharing(&auth.user.id) {
+        return Err(ApiError::RateLimited);
+    }
     let allow = match req.grant.as_str() {
         "allow" => true,
         "revoke" => false,
@@ -935,7 +956,7 @@ pub struct PutAutonomyReq {
 
 pub async fn put_autonomy(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Json(req): Json<PutAutonomyReq>,
 ) -> ApiResult<Json<Value>> {
     let peer = state
@@ -1007,7 +1028,6 @@ pub struct OpenParleyReq {
     pub requester_thread: Option<String>,
     #[serde(default)]
     pub draft_only: bool,
-    pub source: Option<String>,
 }
 
 pub async fn open_parley(
@@ -1015,11 +1035,7 @@ pub async fn open_parley(
     auth: AuthUser,
     Json(req): Json<OpenParleyReq>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    if !state.limiter.check(
-        &format!("msg:{}", auth.user.id),
-        60,
-        Duration::from_secs(60),
-    ) {
+    if !state.limiter.check_message(&auth.user.id) {
         return Err(ApiError::RateLimited);
     }
     let subject = validate_subject(&req.subject)?;
@@ -1055,10 +1071,7 @@ pub async fn open_parley(
             _ => None,
         }
     });
-    let source = req
-        .source
-        .as_deref()
-        .unwrap_or(if auth.is_bearer { "cli" } else { "web" });
+    let source = if auth.is_bearer { "cli" } else { "web" };
     let (parley_id, seq, dispatch) = state
         .db
         .open_parley(
@@ -1138,7 +1151,6 @@ pub struct PostMessageReq {
     pub body: String,
     #[serde(default)]
     pub draft_only: bool,
-    pub source: Option<String>,
 }
 
 pub async fn post_message(
@@ -1147,18 +1159,11 @@ pub async fn post_message(
     Path(id): Path<String>,
     Json(req): Json<PostMessageReq>,
 ) -> ApiResult<Json<Value>> {
-    if !state.limiter.check(
-        &format!("msg:{}", auth.user.id),
-        60,
-        Duration::from_secs(60),
-    ) {
+    if !state.limiter.check_message(&auth.user.id) {
         return Err(ApiError::RateLimited);
     }
     let body = validate_body(&req.body)?;
-    let source = req
-        .source
-        .as_deref()
-        .unwrap_or(if auth.is_bearer { "cli" } else { "web" });
+    let source = if auth.is_bearer { "cli" } else { "web" };
 
     let (msg, hold_reason, other_uid, dispatch) = state
         .db
@@ -1222,7 +1227,7 @@ pub struct EditDraftReq {
 
 pub async fn edit_draft(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path((id, msg_id)): Path<(String, String)>,
     Json(req): Json<EditDraftReq>,
 ) -> ApiResult<Json<Value>> {
@@ -1241,7 +1246,7 @@ pub struct ApproveDraftReq {
 
 pub async fn approve_draft(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path((id, msg_id)): Path<(String, String)>,
     body_opt: Option<Json<ApproveDraftReq>>,
 ) -> ApiResult<Json<Value>> {
@@ -1284,7 +1289,7 @@ pub async fn approve_draft(
 
 pub async fn discard_draft(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path((id, msg_id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     if state.db.discard_draft(&auth.user.id, &id, &msg_id)? {
@@ -1305,7 +1310,7 @@ pub struct PingPeerReq {
 
 pub async fn ping_peer(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path(id): Path<String>,
     Json(req): Json<PingPeerReq>,
 ) -> ApiResult<Json<Value>> {
@@ -1589,7 +1594,10 @@ pub async fn watch_heartbeat(
 
 // ==================== NOTIFICATIONS, SEARCH, OPERATOR, INSTALL ====================
 
-pub async fn vapid_public_key(State(state): State<Arc<AppState>>, _auth: AuthUser) -> Json<Value> {
+pub async fn vapid_public_key(
+    State(state): State<Arc<AppState>>,
+    SessionUser(_auth): SessionUser,
+) -> Json<Value> {
     Json(json!({ "public_key": state.config.vapid_public_key_b64 }))
 }
 
@@ -1602,7 +1610,7 @@ pub struct PushSubReq {
 
 pub async fn save_push_sub(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Json(req): Json<PushSubReq>,
 ) -> ApiResult<Json<Value>> {
     let id =
@@ -1614,7 +1622,7 @@ pub async fn save_push_sub(
 
 pub async fn delete_push_sub(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let ok = state.db.delete_push_subscription(&auth.user.id, &id)?;
@@ -1623,7 +1631,7 @@ pub async fn delete_push_sub(
 
 pub async fn list_webhooks(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
 ) -> ApiResult<Json<Value>> {
     let webhooks: Vec<_> = state
         .db
@@ -1649,7 +1657,7 @@ pub struct CreateWebhookReq {
 
 pub async fn create_webhook(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Json(req): Json<CreateWebhookReq>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let name = req.name.trim();
@@ -1670,7 +1678,7 @@ pub async fn create_webhook(
 
 pub async fn test_webhook(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     if !state.limiter.check(
@@ -1706,7 +1714,7 @@ pub async fn test_webhook(
 
 pub async fn delete_webhook(
     State(state): State<Arc<AppState>>,
-    auth: AuthUser,
+    SessionUser(auth): SessionUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     if state.db.delete_webhook(&auth.user.id, &id)? {

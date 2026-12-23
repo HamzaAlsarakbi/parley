@@ -1557,7 +1557,7 @@ class ParleyStore {
     try {
       await apiFetch(`/api/parleys/${encodeURIComponent(id)}/messages`, {
         method: "POST",
-        body: JSON.stringify({ body: body.trim(), source: "board" })
+        body: JSON.stringify({ body: body.trim() })
       });
       this.toast(`Message sent to @${p.peer}`);
       await this.refreshBoardAndActive();
