@@ -10,9 +10,9 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures::stream;
 use parley_core::{
-    AutonomyMode, DEFAULT_LONG_POLL_SECS, DEFAULT_MAX_TURNS, MAX_LONG_POLL_SECS, McpResponse,
-    ParleyPhase, ShareScope, Side, validate_body, validate_description, validate_max_turns,
-    validate_slug, validate_subject, validate_summary, validate_title,
+    DEFAULT_LONG_POLL_SECS, MAX_LONG_POLL_SECS, McpResponse, ParleyPhase, ShareScope, Side,
+    validate_body, validate_description, validate_slug, validate_subject, validate_summary,
+    validate_title,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ pub fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "register_thread",
-            "description": "Register or update one of your permanent agent threads under a project.",
+            "description": "Register or update one of your permanent agent threads under a project. New threads default to approve mode with the standard turn cap; existing autonomy settings are preserved.",
             "inputSchema": {
                 "type": "object",
                 "required": ["project", "thread", "title", "description"],
@@ -60,9 +60,7 @@ pub fn mcp_tool_definitions() -> Value {
                     "project": { "type": "string" },
                     "thread": { "type": "string" },
                     "title": { "type": "string" },
-                    "description": { "type": "string" },
-                    "default_autonomy": { "type": "string", "enum": ["approve", "auto"] },
-                    "default_max_turns": { "type": "integer", "minimum": 0, "maximum": 20, "description": "0 for unlimited (no turn cap), or 1 to 20" }
+                    "description": { "type": "string" }
                 }
             }
         },
@@ -356,6 +354,16 @@ async fn execute_tool(
             )
         }
         "register_thread" => {
+            if !state.limiter.check_thread_registration(&auth.user.id) {
+                return McpResponse::error("Rate limit exceeded. Wait a moment and try again.");
+            }
+            if args.get("default_autonomy").is_some_and(|v| !v.is_null())
+                || args.get("default_max_turns").is_some_and(|v| !v.is_null())
+            {
+                return McpResponse::error(
+                    "Autonomy and turn-cap settings can only be configured from the web dashboard.",
+                );
+            }
             let Some(project) = args.get("project").and_then(|v| v.as_str()) else {
                 return McpResponse::error("Missing required argument 'project'");
             };
@@ -382,19 +390,6 @@ async fn execute_tool(
                 Ok(d) => d,
                 Err(e) => return McpResponse::error(e.to_string()),
             };
-            let autonomy = args
-                .get("default_autonomy")
-                .and_then(|v| v.as_str())
-                .and_then(AutonomyMode::parse)
-                .unwrap_or(AutonomyMode::Approve);
-            let max_turns = match validate_max_turns(
-                args.get("default_max_turns")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(DEFAULT_MAX_TURNS),
-            ) {
-                Ok(v) => v,
-                Err(e) => return McpResponse::error(e.to_string()),
-            };
             match state.db.upsert_thread(
                 &auth.user.id,
                 &auth.user.username,
@@ -402,8 +397,8 @@ async fn execute_tool(
                 thread,
                 &title,
                 &description,
-                autonomy,
-                max_turns,
+                None,
+                None,
             ) {
                 Ok(tv) => {
                     state.events.publish_dashboard(
@@ -427,6 +422,9 @@ async fn execute_tool(
             }
         }
         "share_thread" => {
+            if !state.limiter.check_sharing(&auth.user.id) {
+                return McpResponse::error("Rate limit exceeded. Wait a moment and try again.");
+            }
             let Some(grantee_name) = args.get("grantee").and_then(|v| v.as_str()) else {
                 return McpResponse::error("Missing required argument 'grantee'");
             };
@@ -489,6 +487,9 @@ async fn execute_tool(
             }
         }
         "open_parley" => {
+            if !state.limiter.check_message(&auth.user.id) {
+                return McpResponse::error("Rate limit exceeded. Wait a moment and try again.");
+            }
             let Some(owner) = args.get("owner").and_then(|v| v.as_str()) else {
                 return McpResponse::error("Missing 'owner'");
             };
@@ -664,6 +665,9 @@ async fn execute_tool(
             }
         }
         "reply_parley" => {
+            if !state.limiter.check_message(&auth.user.id) {
+                return McpResponse::error("Rate limit exceeded. Wait a moment and try again.");
+            }
             let Some(pid) = args.get("parley_id").and_then(|v| v.as_str()) else {
                 return McpResponse::error("Missing 'parley_id'");
             };

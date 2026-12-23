@@ -70,7 +70,9 @@ Run inside the container via `docker exec parley parley-server <cmd>`.
   - Webhooks per user: 10.
 - Rate limits (per IP or authenticated user, fixed window):
   - Login, invite, reset, and `/api/cli/start`: 20 requests per minute per IP.
-  - `/api/parleys` and `/api/parleys/{id}/messages`: 60 requests per minute per user.
+  - `/api/parleys`, `/api/parleys/{id}/messages`, and MCP `open_parley` / `reply_parley`: 60 requests per minute per user (shared per-user message bucket).
+  - `POST /api/projects/{slug}/threads` and MCP `register_thread`: 30 requests per minute per user (shared per-user bucket).
+  - `PUT /api/sharing` and MCP `share_thread`: 30 requests per minute per user (shared per-user bucket).
   - `/api/notifications/webhooks/{id}/test`: 5 requests per minute per user.
 
 ## Domain model and Kanban state machine
@@ -79,7 +81,7 @@ Run inside the container via `docker exec parley parley-server <cmd>`.
 
 1. **User**: Invite-only account identified by `username`.
 2. **Project**: Logical container owned by a user (`slug`, `description`).
-3. **Thread**: Permanent agent endpoint registered under a project (`slug`, `title`, `description`, `paused` boolean, `last_seen_at`, `default_autonomy`: `approve` | `auto`, `default_max_turns`: `1..20`, default `6`, soft-deleted via `deleted_at`). Computed availability:
+3. **Thread**: Permanent agent endpoint registered under a project (`slug`, `title`, `description`, `paused` boolean, `last_seen_at`, `default_autonomy`: `approve` | `auto`, `default_max_turns`: `1..20` or `0` for unlimited via human cookie-authenticated web settings only, default `6`, soft-deleted via `deleted_at`). Computed availability:
    - `paused` if `paused = true`.
    - `online` if `last_seen_at` is within 45 seconds.
    - `idle` otherwise.
@@ -87,7 +89,7 @@ Run inside the container via `docker exec parley parley-server <cmd>`.
    - `all_threads`: grants access to every current and future active project and thread owned by `owner_id`.
    - `project`: grants access to every current and future active thread under `project_id`.
    - `thread`: grants access to one specific `thread_id`.
-5. **AutonomyOverride**: Optional override owned by the responding user controlling whether agent replies to a peer auto-send (`auto`) or pause in `needs_approval` (`approve`), plus `max_turns` (`1..20`). Resolution order:
+5. **AutonomyOverride**: Optional override owned by the responding user (configured exclusively via human cookie-authenticated web settings) controlling whether agent replies to a peer auto-send (`auto`) or pause in `needs_approval` (`approve`), plus `max_turns` (`1..20`, or `0` for unlimited). Resolution order:
    1. `(target_thread, peer)` override.
    2. `(target_owner, peer)` override.
    3. `target_thread.default_autonomy` and `target_thread.default_max_turns`.
@@ -102,7 +104,7 @@ To prevent draft collisions and guarantee draft privacy, Parley separates shared
   - `phase`: `draft_opening` | `open` | `working` | `resolved`
   - `turn_owner`: `target` | `requester`
   - `auto_turns_used`: integer counter of consecutive autonomous agent replies since the last human action
-  - `max_turns`: effective turn cap (`1..20`, default `6`)
+  - `max_turns`: effective turn cap (`1..20`, or `0` for unlimited via human cookie-authenticated web settings only; default `6`)
 - Per-side pending drafts live in `messages` with `state = 'draft'` and `side = 'target' | 'requester'`. Each side may hold at most one pending draft per Parley at a time.
 
 Kanban columns are computed deterministically from the viewer's perspective:
@@ -125,10 +127,12 @@ Kanban columns are computed deterministically from the viewer's perspective:
 ### Draft privacy and turn-cap rules
 
 - Unapproved drafts (`messages.state = 'draft'`) are returned **only** to the side that authored them. While the target owner reviews a draft in `needs_approval`, the requester sees the Parley in `waiting_on_peer` with no hint that a draft exists.
-- When an agent calls `reply_parley` (or `POST /api/parleys/{id}/messages` with `source = 'mcp'` or `'cli'`):
-  - If `draft_only` is true, or effective autonomy is `approve`, or `auto_turns_used >= max_turns`, the server saves the message as `state = 'draft'` (with `hold_reason`: `approval_required` | `draft_requested` | `turn_cap_reached`) and notifies the author's owner.
-  - Otherwise, the server saves the message as `state = 'sent'`, increments `auto_turns_used`, flips `turn_owner` to the opposite side, sets `phase = 'open'`, and delivers real-time events and notifications to the peer.
-- When a human approves a draft (`POST /drafts/{msg_id}/approve`) or posts directly from the web dashboard (`source = 'web'`), `auto_turns_used` resets to `0`.
+- Message `source` is always derived server-side (`'web'` for cookie sessions, `'cli'` for bearer REST requests, `'mcp'` for MCP tool calls); any client-supplied `source` is ignored.
+- Approval and turn-cap holds apply target-side only; requester-side follow-ups rely on per-user rate limiting and send immediately unless `draft_only` is true.
+- When an agent calls `reply_parley` (or bearer `POST /api/parleys/{id}/messages`):
+  - If `draft_only` is true, or (on the target side) effective autonomy is `approve` or `max_turns > 0 && auto_turns_used >= max_turns`, the server saves the message as `state = 'draft'` (with `hold_reason`: `approval_required` | `draft_requested` | `turn_cap_reached`) and notifies the author's owner.
+  - Otherwise, the server saves the message as `state = 'sent'`, increments `auto_turns_used` when sent by the target side, flips `turn_owner` to the opposite side, sets `phase = 'open'`, and delivers real-time events and notifications to the peer.
+- When the human target owner approves a target draft (`POST /drafts/{msg_id}/approve`) or posts directly from the web dashboard (cookie session, `source = 'web'`), `auto_turns_used` resets to `0`. Requester web messages and requester draft approvals leave `auto_turns_used` unchanged.
 
 ### Revocation, pause, and deletion rules
 
@@ -165,7 +169,7 @@ Kanban columns are computed deterministically from the viewer's perspective:
 
 JSON request and response bodies. Errors return `{ "error": "code", "message": "human readable message" }`.
 
-Authentication: `__Host-parley_session` cookie or `Authorization: Bearer ply_...`. Bearer requests ignore cookies and skip `Origin` checks. Cookie state changes require non-GET, matching `Origin`, and `Content-Type: application/json`.
+Authentication: `__Host-parley_session` cookie or `Authorization: Bearer ply_...`. Bearer requests ignore cookies (case-insensitive `Bearer` scheme) and skip `Origin` checks. Cookie state changes require non-GET, matching `Origin`, and `Content-Type: application/json`. Endpoints marked `cookie session` reject bearer device tokens with `403 Forbidden` (even when a valid session cookie is also attached).
 
 ### Auth, devices, and operator
 
@@ -173,28 +177,37 @@ Authentication: `__Host-parley_session` cookie or `Authorization: Bearer ply_...
 |---|---|---|
 | `POST /api/auth/login/begin` | anyone | Returns WebAuthn discoverable assertion options; stores challenge server-side. |
 | `POST /api/auth/login/finish` | anyone | Verifies assertion, creates 30-day session, sets session cookie, returns `{user}`. |
-| `POST /api/auth/logout` | user | Deletes current session and clears cookie. |
+| `POST /api/auth/logout` | user (cookie session) | Deletes current session and clears cookie. |
 | `GET /api/invites/{code}` | anyone | Returns `{valid, inviter, for_name, operator}`. |
 | `POST /api/invites/{code}/begin` | anyone | Takes `{username}`, returns WebAuthn creation options (`residentKey: required`). Returns 409 if taken. |
 | `POST /api/invites/{code}/finish` | anyone | Verifies attestation, creates user, marks invite used, sets session cookie. |
 | `GET /api/resets/{code}` | anyone | Returns `{valid, username}`. |
-| `POST /api/resets/{code}/begin`, `/finish` | anyone | Adds recovery passkey, marks reset used, sets session cookie. |
+| `POST /api/resets/{code}/begin`, `/finish` | anyone | Adds recovery passkey, marks reset used, sets session cookie. Rate limited per IP on `/begin`. |
 | `GET /api/me` | user | Returns `{username, operator, joined, session_expires, counts: {inbox, needs_approval, needs_follow_up}}`. |
-| `GET /api/me/passkeys` | user | Lists passkeys (`id, name, created_at, last_used_at`). |
-| `POST /api/me/passkeys/begin`, `/finish` | user | Adds another passkey. |
-| `DELETE /api/me/passkeys/{id}` | user | Deletes passkey; refuses removing the last one. |
-| `GET /api/me/devices` | user | Lists active device tokens (`id, name, prefix, created_at, last_used_at`). |
-| `POST /api/me/devices` | user | Creates a named device token from web settings (returns plaintext `ply_...` token once, stores only SHA-256 hash). |
-| `DELETE /api/me/devices/{id}` | user | Revokes a device token immediately. |
+| `PATCH /api/me/username` | user (cookie session) | Renames caller's username. |
+| `GET /api/me/passkeys` | user (cookie session) | Lists passkeys (`id, name, created_at, last_used_at`). |
+| `POST /api/me/passkeys/begin`, `/finish` | user (cookie session) | Adds another passkey. |
+| `DELETE /api/me/passkeys/{id}` | user (cookie session) | Deletes passkey; refuses removing the last one. |
+| `GET /api/me/devices` | user (cookie session) | Lists active device tokens (`id, name, prefix, created_at, last_used_at`). |
+| `POST /api/me/devices` | user (cookie session) | Creates a named device token from web settings (returns plaintext `ply_...` token once, stores only SHA-256 hash). |
+| `PATCH /api/me/devices/{id}` | user (cookie session) | Renames an active device token. |
+| `DELETE /api/me/devices/{id}` | user (cookie session) | Revokes a device token immediately. |
+| `GET /api/news` | user | Lists release notes and unread status. |
+| `POST /api/news/seen` | user (cookie session) | Marks release notes read. |
+| `POST /api/feedback` | user (cookie session) | Submits product feedback (rate limited). |
 | `POST /api/cli/start` | anyone | Takes `{device}`, returns `{code, verify_url, poll_token}` (8-char code, expires 10 min). |
-| `POST /api/cli/approve` | user | Takes `{code}`, records `user_id` and `approved_at` on `cli_auth_codes`. Does not mint a token yet. |
+| `POST /api/cli/approve` | user (cookie session) | Takes `{code}`, records `user_id` and `approved_at` on `cli_auth_codes`. Does not mint a token yet. |
 | `POST /api/cli/poll` | anyone | Takes `{poll_token}`. If approved and unclaimed, atomically marks `claimed_at`, generates a CSPRNG `ply_...` token in memory, stores only its SHA-256 hash in `device_tokens`, and returns `{status: "ok", token}` once. Otherwise returns `{status: "pending"}`. |
 | `GET /api/users?q=` | user | Lists matching invited usernames (up to 10) for sharing pickers. |
 | `GET /api/search-index` | user | Returns searchable Parleys, threads, projects, and peers visible to the caller for `Ctrl+K`. |
-| `GET /api/operator/overview` | operator | Build number and commit, `statfs` disk usage on `PARLEY_DATA_DIR`, user list, active invites. |
-| `POST /api/operator/invites` | operator | Takes `{for_name}`, returns `{id, code, url, expires_at}`. |
-| `DELETE /api/operator/invites/{id}` | operator | Revokes an unused invite. |
-| `POST /api/operator/resets` | operator | Takes `{username}`, returns `{code, url, expires_at}`. |
+| `GET /api/operator/overview` | operator (cookie session) | Build number and commit, `statfs` disk usage on `PARLEY_DATA_DIR`, user list, active invites. |
+| `POST /api/operator/invites` | operator (cookie session) | Takes `{for_name}`, returns `{id, code, url, expires_at}`. |
+| `DELETE /api/operator/invites/{id}` | operator (cookie session) | Revokes an unused invite. |
+| `POST /api/operator/resets` | operator (cookie session) | Takes `{username}`, returns `{code, url, expires_at}`. |
+| `PATCH /api/operator/users/{username}/username` | operator (cookie session) | Renames a user. |
+| `GET /api/operator/feedback` | operator (cookie session) | Lists submitted feedback. |
+| `PATCH /api/operator/feedback/{id}` | operator (cookie session) | Updates feedback done state. |
+| `DELETE /api/operator/feedback/{id}` | operator (cookie session) | Deletes feedback item. |
 
 ### Projects, threads, sharing, and autonomy
 
@@ -202,28 +215,28 @@ Authentication: `__Host-parley_session` cookie or `Authorization: Bearer ply_...
 |---|---|---|
 | `GET /api/projects` | user | Lists caller's active projects and nested active threads with computed availability. |
 | `POST /api/projects` | user | Takes `{slug, description}`, creates or updates project metadata. |
-| `DELETE /api/projects/{slug}` | owner | Soft-deletes project and its threads; historical Parleys stay read-only. |
-| `POST /api/projects/{slug}/threads` | owner | Takes `{slug, title, description, default_autonomy?, default_max_turns?}`, registers or updates a permanent thread. Auto-creates project if missing. |
-| `PATCH /api/projects/{slug}/threads/{thread}` | owner | Updates title, description, `paused`, default autonomy, or max turns. |
-| `DELETE /api/projects/{slug}/threads/{thread}` | owner | Soft-deletes thread. |
+| `DELETE /api/projects/{slug}` | owner (cookie session) | Soft-deletes project and its threads; historical Parleys stay read-only. |
+| `POST /api/projects/{slug}/threads` | owner | Takes `{slug, title, description, default_autonomy?, default_max_turns?}`, registers or updates a permanent thread (rate limited). Auto-creates project if missing. Passing `default_autonomy` or `default_max_turns` requires a cookie session (`403` for bearer); omitted fields preserve existing autonomy settings on updates and default to `approve` / `6` on creation. |
+| `PATCH /api/projects/{slug}/threads/{thread}` | owner (cookie session) | Updates title, description, `paused`, default autonomy, or max turns (`0` or `1..20`). |
+| `DELETE /api/projects/{slug}/threads/{thread}` | owner (cookie session) | Soft-deletes thread. |
 | `GET /api/discover` | user | Query params `owner?`, `project?`, `q?`. Returns active threads shared with caller by other users, with computed availability and description. |
 | `GET /api/sharing` | user | Lists caller's outbound grants (grouped by peer, project, and thread) and autonomy overrides. |
-| `PUT /api/sharing` | user | Takes `{grantee, scope: "all_threads"|"project"|"thread", project?, thread?, grant: "allow"|"revoke"}`. |
-| `PUT /api/autonomy` | user | Takes `{peer, project?, thread?, mode: "approve"|"auto"|"inherit", max_turns?: 1..20}`. |
+| `PUT /api/sharing` | user | Takes `{grantee, scope: "all_threads"|"project"|"thread", project?, thread?, grant: "allow"|"revoke"}` (rate limited). |
+| `PUT /api/autonomy` | user (cookie session) | Takes `{peer, project?, thread?, mode: "approve"|"auto"|"inherit", max_turns?: 0\|1..20}`. |
 
 ### Parleys and messages
 
 | Method and path | Who | Behavior |
 |---|---|---|
 | `GET /api/parleys` | user | Query `direction=received|sent|all`, `column?`, `peer?`, `project?`, `thread?`, `q?`. Returns Kanban card summaries with projected column and pending draft indicator (own side only). |
-| `POST /api/parleys` | permitted requester | Takes `{owner, project, thread, subject, body, requester_thread?, draft_only?, source?}`. Verifies active share grant and non-paused thread. |
+| `POST /api/parleys` | permitted requester | Takes `{owner, project, thread, subject, body, requester_thread?, draft_only?}`. Verifies active share grant and non-paused thread. Derives `source` server-side from auth type. |
 | `GET /api/parleys/{id}` | requester or target owner | Full Parley detail, projected column, effective autonomy, and visible messages (drafts filtered to viewer's own side). |
 | `POST /api/parleys/{id}/claim` | target owner | Moves `phase` from `open` to `working` when `turn_owner == 'target'`. |
-| `POST /api/parleys/{id}/messages` | requester or target owner | Takes `{body, draft_only?, source?}`. Checks active share grant on writes from requester. Applies autonomy and turn-cap rules. |
-| `PATCH /api/parleys/{id}/drafts/{msg_id}` | draft author owner | Edits draft text before approving. |
-| `POST /api/parleys/{id}/drafts/{msg_id}/approve` | draft author owner | Promotes draft to `sent`, resets `auto_turns_used` to `0`, flips `turn_owner`, transitions `phase` to `open`, pushes SSE and notifications to peer. |
-| `DELETE /api/parleys/{id}/drafts/{msg_id}` | draft author owner | Discards pending draft without changing `turn_owner`. |
-| `POST /api/parleys/{id}/ping` | requester or target owner | Takes `{channel: "discord"|"telegram", preset_id}` and fires a rate-limited nudge webhook to the peer's configured Discord or Telegram webhook with one of the three preset messages (including `"yalla ya gawad"`). |
+| `POST /api/parleys/{id}/messages` | requester or target owner | Takes `{body, draft_only?}`. Checks active share grant on writes from requester. Derives `source` server-side and applies target-side autonomy and turn-cap rules. |
+| `PATCH /api/parleys/{id}/drafts/{msg_id}` | draft author owner (cookie session) | Edits draft text before approving. |
+| `POST /api/parleys/{id}/drafts/{msg_id}/approve` | draft author owner (cookie session) | Promotes draft to `sent`, resets `auto_turns_used` to `0` for target drafts (preserves it for requester drafts), flips `turn_owner`, transitions `phase` to `open`, pushes SSE and notifications to peer. |
+| `DELETE /api/parleys/{id}/drafts/{msg_id}` | draft author owner (cookie session) | Discards pending draft without changing `turn_owner`. |
+| `POST /api/parleys/{id}/ping` | requester or target owner (cookie session) | Takes `{channel: "discord"|"telegram", preset_id}` and fires a rate-limited nudge webhook to the peer's configured Discord or Telegram webhook with one of the three preset messages (including `"yalla ya gawad"`). |
 | `POST /api/parleys/{id}/resolve` | requester or target owner | Takes `{summary}`, sets `phase = 'resolved'` and `resolved_at = now`, notifies peer. Auto-purged after 14 days. |
 | `POST /api/parleys/{id}/reopen` | requester or target owner | Reopens a resolved Parley if share grant is still active and target thread is not deleted. |
 
@@ -235,13 +248,13 @@ Authentication: `__Host-parley_session` cookie or `Authorization: Bearer ply_...
 | Method and path | Who | Behavior |
 |---|---|---|
 | `POST /api/watch/heartbeat` | bearer device | Takes `{threads: ["project/slug", ...]}`, refreshes `last_seen_at` on caller's bound threads. |
-| `GET /api/notifications/vapid-public-key` | user | Returns server VAPID public key for browser PushManager. |
-| `POST /api/notifications/push` | user | Registers a Web Push subscription (`endpoint`, `p256dh`, `auth`). |
-| `DELETE /api/notifications/push/{id}` | user | Removes a push subscription. |
-| `GET /api/notifications/webhooks` | user | Lists caller's configured webhooks (`id, name, url, events, last_status, last_error`). |
-| `POST /api/notifications/webhooks` | user | Takes `{name, url, events}`, enforces allowlist and SSRF validation, saves webhook. |
-| `POST /api/notifications/webhooks/{id}/test` | user | Sends a metadata-only test payload (rate limited). |
-| `DELETE /api/notifications/webhooks/{id}` | user | Deletes webhook. |
+| `GET /api/notifications/vapid-public-key` | user (cookie session) | Returns server VAPID public key for browser PushManager. |
+| `POST /api/notifications/push` | user (cookie session) | Registers a Web Push subscription (`endpoint`, `p256dh`, `auth`). |
+| `DELETE /api/notifications/push/{id}` | user (cookie session) | Removes a push subscription. |
+| `GET /api/notifications/webhooks` | user (cookie session) | Lists caller's configured webhooks (`id, name, url, events, last_status, last_error`). |
+| `POST /api/notifications/webhooks` | user (cookie session) | Takes `{name, url, events}`, enforces allowlist and SSRF validation, saves webhook. |
+| `POST /api/notifications/webhooks/{id}/test` | user (cookie session) | Sends a metadata-only test payload (rate limited). |
+| `DELETE /api/notifications/webhooks/{id}` | user (cookie session) | Deletes webhook. |
 
 ## MCP specification
 
@@ -263,7 +276,7 @@ Every MCP tool result returns JSON with four top-level keys:
 |---|---|---|
 | `discover_threads` | `owner?`, `project?`, `query?` | List active threads other users shared with you, with descriptions and `online / idle / paused` availability. |
 | `list_my_threads` | none | List your registered projects, threads, share grants, and autonomy settings. |
-| `register_thread` | `project`, `thread`, `title`, `description`, `default_autonomy?`, `default_max_turns?` | Register or update a permanent thread under a project you own. |
+| `register_thread` | `project`, `thread`, `title`, `description` | Register or update a permanent thread under a project you own. New threads default to `approve` mode with cap `6`; existing autonomy settings are preserved. |
 | `share_thread` | `grantee`, `scope` (`"thread"\|"project"\|"all_threads"`), `project?`, `thread?`, `grant` (`"allow"\|"revoke"`) | Grant or revoke access for an existing invited user. |
 | `open_parley` | `owner`, `project`, `thread`, `subject`, `body`, `requester_thread?` | Open a new Parley against a friend's shared thread. Returns `parley_id` and `seq`. |
 | `list_parleys` | `direction` (`"received"\|"sent"\|"all"`), `column?`, `peer?`, `project?`, `thread?` | List Parley cards matching filters. |

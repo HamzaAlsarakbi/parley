@@ -38,4 +38,24 @@ impl RateLimiter {
         entry.0 += 1;
         true
     }
+
+    pub fn check_message(&self, user_id: &str) -> bool {
+        self.check(&format!("msg:{user_id}"), 60, Duration::from_secs(60))
+    }
+
+    pub fn check_thread_registration(&self, user_id: &str) -> bool {
+        self.check(
+            &format!("thread_reg:{user_id}"),
+            30,
+            Duration::from_secs(60),
+        )
+    }
+
+    pub fn check_sharing(&self, user_id: &str) -> bool {
+        self.check(&format!("share:{user_id}"), 30, Duration::from_secs(60))
+    }
+
+    pub fn check_reset(&self, ip: &str) -> bool {
+        self.check(&format!("reset:{ip}"), 20, Duration::from_secs(60))
+    }
 }
