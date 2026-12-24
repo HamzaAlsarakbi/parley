@@ -10,7 +10,9 @@
 
   let draftText = $state("");
   let replyText = $state("");
-  let pingChannel = $state<"Discord" | "Telegram">("Discord");
+  const channels = {email:"Email",discord:"Discord",telegram:"Telegram",dot:"ChatGPT Dot",grokbot:"Grok Bot",claude:"Claude",muse:"Muse Bot"};
+  let pingChannel = $state<keyof typeof channels>("email");
+  let sending = $state(false);
   let pingPresetId = $state<string>(NUDGE_PRESETS[0].id);
   let pingJustSent = $state(false);
 
@@ -32,8 +34,9 @@
   async function sendPing() {
     if (!parley) return;
     const preset = NUDGE_PRESETS.find((x) => x.id === pingPresetId) ?? NUDGE_PRESETS[0];
-    pingJustSent = true;
-    await store.pingPeer(parley.id, pingChannel, preset.id, preset.text);
+    sending = true;
+    pingJustSent = !!(await store.pingPeer(parley.id, pingChannel, preset.id, preset.text));
+    sending = false;
     setTimeout(() => (pingJustSent = false), 2200);
   }
 </script>
@@ -230,12 +233,13 @@
             <div class="rail-sec ping-box">
               <div class="rail-kv">
                 <span class="rail-label">Ping @{parley.peer}</span>
-                <div class="mini-seg">
-                  <button class:on={pingChannel === "Discord"} onclick={() => (pingChannel = "Discord")}>Discord</button>
-                  <button class:on={pingChannel === "Telegram"} onclick={() => (pingChannel = "Telegram")}>Telegram</button>
-                </div>
               </div>
-
+              <div class="mini-seg">
+                {#each Object.keys(channels) as key}
+                  {@const k = key as keyof typeof channels}
+                  <button disabled={sending} class:on={pingChannel === k} onclick={() => {pingChannel = k; pingJustSent = false}}>{channels[k]}</button>
+                {/each}
+              </div>
               <div class="preset-list">
                 {#each NUDGE_PRESETS as preset (preset.id)}
                   <button
@@ -250,8 +254,8 @@
                 {/each}
               </div>
 
-              <button class="btn sm seal" style="width:100%" disabled={pingJustSent} onclick={sendPing}>
-                {pingJustSent ? `Pinged via ${pingChannel}` : `Send ${pingChannel} ping`}
+              <button class="btn sm seal" style="width:100%" disabled={sending || pingJustSent} onclick={sendPing}>
+                {sending ? "Sending…" : pingJustSent ? `Sent via ${channels[pingChannel]}` : `Send via ${channels[pingChannel]}`}
               </button>
             </div>
           {/if}
@@ -391,6 +395,8 @@
     gap: 10px;
   }
   .mini-seg {
+    flex-wrap: wrap;
+    gap: 3px;
     display: inline-flex;
     padding: 2px;
     border-radius: 6px;

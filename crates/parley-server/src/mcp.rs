@@ -46,6 +46,17 @@ pub fn mcp_tool_definitions() -> Value {
             }
         },
         {
+            "name": "read_groups",
+            "description": "List your groups or read up to 50 messages. Pass the returned before cursor to page back. Stop when absent.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "group": { "type": "string" },
+                    "before": { "type": "integer" }
+                }
+            }
+        },
+        {
             "name": "list_my_threads",
             "description": "List your registered projects, permanent threads, sharing grants, and autonomy settings.",
             "inputSchema": { "type": "object", "properties": {} }
@@ -334,6 +345,15 @@ async fn execute_tool(
                     json!({ "threads": list }),
                 ),
                 Err(e) => McpResponse::error(e.to_string()),
+            }
+        }
+        "read_groups" => {
+            let Ok(q) = serde_json::from_value(args) else {
+                return McpResponse::error("Invalid selection".to_owned());
+            };
+            match crate::groups::read(&state.db, &auth.user.id, q) {
+                Ok(v) => McpResponse::ok("Group history".to_owned(), v),
+                Err(_) => McpResponse::error("Cannot read group".to_owned()),
             }
         }
         "list_my_threads" => {

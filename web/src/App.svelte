@@ -7,6 +7,7 @@
   import ParleyDrawer from "./components/ParleyDrawer.svelte";
   import ThreadsView from "./components/ThreadsView.svelte";
   import PeerThreadsView from "./components/PeerThreadsView.svelte";
+  import GroupsView from "./components/GroupsView.svelte";
   import SharingView from "./components/SharingView.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import OperatorView from "./components/OperatorView.svelte";
@@ -48,6 +49,8 @@
       <ThreadsView />
     {:else if store.screen === "peer-threads"}
       <PeerThreadsView />
+    {:else if store.screen === "groups"}
+      <GroupsView />
     {:else if store.screen === "sharing"}
       <SharingView />
     {:else if store.screen === "settings"}

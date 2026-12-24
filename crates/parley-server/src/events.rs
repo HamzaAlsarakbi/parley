@@ -5,6 +5,10 @@ use tokio::sync::broadcast;
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BusEvent {
+    GroupPost {
+        user_id: String,
+        id: i64,
+    },
     Dashboard {
         user_id: String,
         event_name: String,
@@ -40,6 +44,9 @@ impl EventHub {
         Self { tx }
     }
 
+    pub fn publish_group(&self, user_id: String, id: i64) {
+        let _ = self.tx.send(BusEvent::GroupPost { user_id, id });
+    }
     pub fn subscribe(&self) -> broadcast::Receiver<BusEvent> {
         self.tx.subscribe()
     }

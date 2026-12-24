@@ -94,6 +94,7 @@ impl Db {
             conn: Mutex::new(conn),
         };
         db.migrate()?;
+        db.lock().execute_batch(include_str!("groups.sql"))?;
         Ok(db)
     }
 

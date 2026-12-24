@@ -88,7 +88,7 @@ pub async fn run_watch(cfg: CliConfig, client: ParleyClient) -> Result<()> {
                         let line = buf[..nl].trim_end_matches('\r').to_string();
                         buf.drain(..=nl);
                         if line.is_empty() {
-                            if cur_event == "watch.dispatch"
+                            if matches!(cur_event.as_str(), "watch.dispatch" | "group.dispatch")
                                 && !cur_data.is_empty()
                                 && let Ok(ev) =
                                     serde_json::from_str::<WatchDispatchEvent>(&cur_data)

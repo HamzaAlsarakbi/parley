@@ -1332,6 +1332,20 @@ pub async fn ping_peer(
         .get_user_by_username(&detail.summary.peer)?
         .ok_or_else(|| ApiError::NotFound("Peer user not found".into()))?;
 
+    let (requester, target): (String, String) = state.db.lock().query_row(
+        "SELECT requester_user_id,target_thread_id FROM parleys WHERE id=?",
+        [&id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !matches!(
+        detail.summary.phase,
+        parley_core::ParleyPhase::Open | parley_core::ParleyPhase::Working
+    ) || !state.db.has_thread_access(&requester, &target)?
+    {
+        return Err(ApiError::Forbidden(
+            "Pings require an active Parley and current sharing grant".into(),
+        ));
+    }
     let hooks = state.db.list_webhooks(&peer_user.id)?;
     let matching: Vec<_> = hooks
         .into_iter()
@@ -1339,6 +1353,7 @@ pub async fn ping_peer(
             let host_matches = match req.channel {
                 PingChannel::Discord => is_discord_webhook_url(&h.url),
                 PingChannel::Telegram => is_telegram_webhook_url(&h.url),
+                _ => false,
             };
             let event_matches = h.events.is_empty() || h.events.iter().any(|e| e == "ping");
             host_matches && event_matches
@@ -1354,7 +1369,20 @@ pub async fn ping_peer(
         &detail.summary.thread_address,
         preset.text,
     );
-    let mut delivered = 0usize;
+    let mut delivered = if matches!(req.channel, PingChannel::Discord | PingChannel::Telegram) {
+        0
+    } else {
+        usize::from(
+            crate::nudges::send(
+                &peer_user.id,
+                req.channel,
+                &notification,
+                &state.config.webhook_allowlist,
+            )
+            .await
+            .map_err(|_| ApiError::unprocessable("ping_failed", "Nudge delivery failed"))?,
+        )
+    };
     for hook in matching {
         let allowlist = state.config.webhook_allowlist.clone();
         let res = send_metadata_webhook(&hook.url, &allowlist, &notification).await;
@@ -1534,7 +1562,7 @@ pub async fn watch_stream(
     };
 
     let rx = state.events.subscribe();
-    let uid = auth.user.id;
+    let uid = auth.user.id.clone();
     let replay_iter = futures::stream::iter(replay.into_iter().map(|ev| {
         Ok::<Event, Infallible>(
             Event::default()
@@ -1545,11 +1573,28 @@ pub async fn watch_stream(
     }));
 
     let live = futures::stream::unfold(
-        (rx, uid, bound_set),
-        |(mut rx, uid, bound_set)| async move {
+        (rx, uid, bound_set, state, auth),
+        |(mut rx, uid, bound_set, state, auth)| async move {
             loop {
                 match rx.recv().await {
+                    Ok(BusEvent::GroupPost { user_id, id }) if user_id == uid => {
+                        if !auth.still_valid(&state.db) {
+                            return None;
+                        }
+                        if let Ok(Some(dispatch)) = crate::groups::dispatch(&state.db, &uid, id)
+                            && (bound_set.is_empty()
+                                || bound_set.contains(&dispatch.thread_address))
+                        {
+                            let ev = Event::default()
+                                .event("group.dispatch")
+                                .data(serde_json::to_string(&dispatch).unwrap_or_default());
+                            return Some((Ok(ev), (rx, uid, bound_set, state, auth)));
+                        }
+                    }
                     Ok(BusEvent::WatchDispatch { user_id, dispatch }) if user_id == uid => {
+                        if !auth.still_valid(&state.db) {
+                            return None;
+                        }
                         if !bound_set.is_empty() && !bound_set.contains(&dispatch.thread_address) {
                             continue;
                         }
@@ -1557,7 +1602,10 @@ pub async fn watch_stream(
                             .id(dispatch.event_id.to_string())
                             .event("watch.dispatch")
                             .data(serde_json::to_string(&dispatch).unwrap_or_default());
-                        return Some((Ok::<Event, Infallible>(ev), (rx, uid, bound_set)));
+                        return Some((
+                            Ok::<Event, Infallible>(ev),
+                            (rx, uid, bound_set, state, auth),
+                        ));
                     }
                     Ok(BusEvent::GrantRevoked { grantee_id }) if grantee_id == uid => {
                         return None;

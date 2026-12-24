@@ -3,8 +3,10 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod events;
+mod groups;
 pub mod mcp;
 pub mod news;
+mod nudges;
 pub mod ratelimit;
 pub mod routes;
 pub mod skill;
@@ -81,6 +83,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
             get(routes::get_sharing).put(routes::put_sharing),
         )
         .route("/api/autonomy", put(routes::put_autonomy))
+        .route("/api/groups", get(groups::list).post(groups::change))
         // Parleys, messages, drafts, pings
         .route(
             "/api/parleys",
