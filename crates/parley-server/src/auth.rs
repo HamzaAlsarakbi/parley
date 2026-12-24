@@ -126,6 +126,22 @@ pub struct AuthUser {
     pub raw_session: Option<String>,
 }
 
+impl AuthUser {
+    pub(crate) fn still_valid(&self, db: &crate::db::Db) -> bool {
+        if let Some(id) = &self.device_id {
+            return db.lock().query_row(
+                "SELECT EXISTS(SELECT 1 FROM device_tokens WHERE id=? AND user_id=? AND revoked_at IS NULL)",
+                [id, &self.user.id], |r|r.get(0)
+            ).unwrap_or(false);
+        }
+        self.raw_session.as_ref().is_some_and(|session| {
+            matches!(
+                db.lookup_session(session), Ok(Some((user, _))) if user.id == self.user.id
+            )
+        })
+    }
+}
+
 impl FromRequestParts<Arc<AppState>> for AuthUser {
     type Rejection = ApiError;
 

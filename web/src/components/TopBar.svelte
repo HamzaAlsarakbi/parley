@@ -18,6 +18,7 @@
   const navItems = $derived(
     [
       { key: "board", screen: "received", label: "Board", mobileLabel: "Board" },
+      ...(store.mockMode ? [] : [{ key: "groups", screen: "groups", label: "Groups", mobileLabel: "Groups" }]),
       { key: "threads", screen: "threads", label: "My threads", mobileLabel: "Mine" },
       { key: "peer-threads", screen: "peer-threads", label: "Peer threads", mobileLabel: "Peers" },
       { key: "sharing", screen: "sharing", label: "Sharing", mobileLabel: "Sharing" },
@@ -93,7 +94,9 @@
         >
           {#if item.key === "board"}
             <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></svg>
-          {:else if item.key === "threads"}
+          {:else if item.key === "groups"}
+          <svg class="ic" viewBox="0 0 24 24"><path d="M4 8h16M4 16h16M10 3 6 21M18 3l-4 18"/></svg>
+        {:else if item.key === "threads"}
             <svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h13" /><circle cx="19" cy="14" r="2.5" /></svg>
           {:else if item.key === "peer-threads"}
             <svg class="ic" viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.75" /><circle cx="6" cy="12" r="2.75" /><circle cx="18" cy="19" r="2.75" /><path d="m8.5 13.4 7 4.2M15.5 6.4l-7 4.2" /></svg>
@@ -202,7 +205,7 @@
 </header>
 
 <nav class="tabbar">
-  {#each navItems.slice(0, 5) as item}
+  {#each navItems.slice(0, store.mockMode ? 5 : 6) as item}
     <a
       href={`#${item.screen}`}
       class:on={navKey === item.key}
@@ -213,7 +216,9 @@
     >
       {#if item.key === "board"}
         <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></svg>
-      {:else if item.key === "threads"}
+      {:else if item.key === "groups"}
+          <svg class="ic" viewBox="0 0 24 24"><path d="M4 8h16M4 16h16M10 3 6 21M18 3l-4 18"/></svg>
+        {:else if item.key === "threads"}
         <svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h13" /></svg>
       {:else if item.key === "peer-threads"}
         <svg class="ic" viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.75" /><circle cx="6" cy="12" r="2.75" /><circle cx="18" cy="19" r="2.75" /><path d="m8.5 13.4 7 4.2M15.5 6.4l-7 4.2" /></svg>

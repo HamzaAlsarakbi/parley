@@ -182,6 +182,11 @@ impl HoldReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PingChannel {
+    Email,
+    Dot,
+    Grokbot,
+    Claude,
+    Muse,
     Discord,
     Telegram,
 }
@@ -189,6 +194,11 @@ pub enum PingChannel {
 impl PingChannel {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Email => "email",
+            Self::Dot => "dot",
+            Self::Claude => "claude",
+            Self::Grokbot => "grokbot",
+            Self::Muse => "muse",
             Self::Discord => "discord",
             Self::Telegram => "telegram",
         }

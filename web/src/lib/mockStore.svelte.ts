@@ -26,6 +26,7 @@ export type Screen =
   | "resolved"
   | "threads"
   | "peer-threads"
+  | "groups"
   | "sharing"
   | "settings"
   | "operator"
@@ -868,6 +869,7 @@ class ParleyStore {
     else if (path === "/resolved") this.screen = "resolved";
     else if (path === "/threads") this.screen = "threads";
     else if (path === "/peer-threads") this.screen = "peer-threads";
+    else if (path === "/groups") this.screen = "groups";
     else if (path === "/sharing") this.screen = "sharing";
     else if (path === "/settings") this.screen = "settings";
     else if (path === "/operator") this.screen = "operator";
@@ -1031,6 +1033,7 @@ class ParleyStore {
       else if (path === "/resolved") this.screen = "resolved";
       else if (path === "/threads") this.screen = "threads";
       else if (path === "/peer-threads") this.screen = "peer-threads";
+      else if (path === "/groups") this.screen = "groups";
       else if (path === "/sharing") this.screen = "sharing";
       else if (path === "/settings") this.screen = "settings";
       else if (path === "/operator" && this.isOperator) this.screen = "operator";
@@ -1068,6 +1071,7 @@ class ParleyStore {
   private connectSse() {
     if (this.mockMode || typeof window === "undefined" || this.sse) return;
     const es = new EventSource("/api/events");
+    es.addEventListener("group.changed", () => window.dispatchEvent(new Event("group-change")));
     es.onopen = () => {
       this.sseConnected = true;
     };
@@ -1419,6 +1423,7 @@ class ParleyStore {
         resolved: "/resolved",
         threads: "/threads",
         "peer-threads": "/peer-threads",
+        groups: "/groups",
         sharing: "/sharing",
         settings: "/settings",
         operator: "/operator",
@@ -1607,15 +1612,15 @@ class ParleyStore {
     }
   }
 
-  async pingPeer(id: string, channel: "Discord" | "Telegram", presetId: string, presetText: string) {
+  async pingPeer(id: string, channel: string, presetId: string, presetText: string) {
     const p = this.parleys.find((x) => x.id === id);
     if (!p) return;
     if (this.mockMode) {
       this.toast(`Pinged @${p.peer} on ${channel}: "${presetText}"`);
-      return;
+      return true;
     }
     try {
-      const res = await apiFetch<{ delivered: number; message: string }>(
+      const res = await apiFetch<{ delivered: number; preset: string }>(
         `/api/parleys/${encodeURIComponent(id)}/ping`,
         {
           method: "POST",
@@ -1623,9 +1628,10 @@ class ParleyStore {
         }
       );
       if (res.delivered > 0) {
-        this.toast(`Pinged @${p.peer} on ${channel}: "${res.message}"`);
+        this.toast(`Pinged @${p.peer} on ${channel}: "${res.preset}"`);
+        return true;
       } else {
-        this.toast(`No ${channel} webhook configured by @${p.peer} yet`);
+        this.toast(`Could not deliver to @${p.peer} via ${channel}`);
       }
     } catch (err) {
       this.toast(err instanceof Error ? err.message : "Ping failed");
