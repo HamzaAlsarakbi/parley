@@ -1,6 +1,10 @@
 <script lang="ts">
   import { fly } from "svelte/transition";
-  import { store } from "../lib/mockStore.svelte";
+  import {
+    OPERATOR_NUDGE_CHANNELS,
+    store,
+    type OperatorNudgeChannel
+  } from "../lib/mockStore.svelte";
 
   let inviteFor = $state("");
   let inviteErr = $state("");
@@ -10,7 +14,58 @@
   let renameErr = $state("");
   let renameBusy = $state(false);
 
+  let newAllowHost = $state("");
+  let allowHostErr = $state("");
+
+  let editingNudgeUser = $state<string | null>(null);
+  let editingChannel = $state<OperatorNudgeChannel>("email");
+  let destTarget = $state("");
+  let destToken = $state("");
+  let destErr = $state("");
+
   const openFeedbackCount = $derived(store.feedbackItems.filter((f) => !f.done).length);
+  const configuredNudgeUsers = $derived(
+    store.operatorUserNudges.filter((u) => Object.keys(u.destinations).length > 0).length
+  );
+
+  async function submitAllowHost(e: Event) {
+    e.preventDefault();
+    allowHostErr = "";
+    const res = await store.addNudgeAllowlistHost(newAllowHost);
+    if (res.ok) {
+      newAllowHost = "";
+    } else {
+      allowHostErr = res.error ?? "Invalid host.";
+    }
+  }
+
+  function openNudgeEditor(username: string, channel: OperatorNudgeChannel = "email") {
+    if (editingNudgeUser === username && editingChannel === channel) {
+      editingNudgeUser = null;
+      return;
+    }
+    editingNudgeUser = username;
+    selectEditChannel(username, channel);
+  }
+
+  function selectEditChannel(username: string, channel: OperatorNudgeChannel) {
+    editingChannel = channel;
+    const row = store.operatorUserNudges.find((r) => r.username === username);
+    destTarget = row?.destinations[channel]?.target ?? "";
+    destToken = "";
+    destErr = "";
+  }
+
+  async function submitNudgeDest(e: Event, username: string) {
+    e.preventDefault();
+    destErr = "";
+    const res = await store.saveUserNudgeDestination(username, editingChannel, destTarget, destToken);
+    if (res.ok) {
+      destToken = "";
+    } else {
+      destErr = res.error ?? "Could not save destination.";
+    }
+  }
 
   function formatBytes(b: number): string {
     if (b < 1024) return `${b} B`;
@@ -198,6 +253,186 @@
                   </div>
                 </td>
               </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Nudge allowlist</h2>
+        <div class="head-badges">
+          <span class="badge">Isolated from user webhooks</span>
+          <span class="badge num">{store.nudgeAllowlist.length} hosts</span>
+        </div>
+      </div>
+      <div class="panel-body nudge-allow-body">
+        <form class="allow-form" onsubmit={submitAllowHost}>
+          <input
+            class="field mono"
+            class:err={Boolean(allowHostErr)}
+            placeholder="bridge.example.com"
+            bind:value={newAllowHost}
+            oninput={() => (allowHostErr = "")}
+          />
+          <button type="submit" class="btn sm seal" disabled={!newAllowHost.trim()}>Add host</button>
+        </form>
+        {#if allowHostErr}
+          <div class="inv-err" role="alert">{allowHostErr}</div>
+        {/if}
+
+        <div class="host-list">
+          {#each store.nudgeAllowlist as item (item.host)}
+            <div class="host-row">
+              <div class="host-id">
+                <span class="mono host-name">{item.host}</span>
+                <span class="badge" class:seal={item.source === "operator"}>{item.source}</span>
+              </div>
+              {#if item.source === "operator"}
+                <button
+                  type="button"
+                  class="btn xs danger"
+                  onclick={() => store.removeNudgeAllowlistHost(item.host)}
+                >
+                  Remove
+                </button>
+              {:else}
+                <span class="mono env-lock">baseline</span>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>User nudge privileges</h2>
+        <span class="badge num">{configuredNudgeUsers}/{store.operatorUserNudges.length} configured</span>
+      </div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th>User</th>
+              <th>Allowed channels</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each store.operatorUserNudges as row (row.username)}
+              <tr class:editing-row={editingNudgeUser === row.username}>
+                <td class="mono" style="white-space:nowrap">@{row.username}</td>
+                <td>
+                  <div class="priv-chips">
+                    {#each OPERATOR_NUDGE_CHANNELS as ch (ch.id)}
+                      {@const allowed = row.allowedChannels.includes(ch.id)}
+                      {@const configured = Boolean(row.destinations[ch.id]?.target)}
+                      <button
+                        type="button"
+                        class="priv-chip"
+                        class:allowed
+                        class:ready={allowed && configured}
+                        title={allowed
+                          ? configured
+                            ? `${ch.label}: granted and configured (click to revoke)`
+                            : `${ch.label}: granted, destination not set (click to revoke)`
+                          : `${ch.label}: disabled (click to grant)`}
+                        onclick={() => store.toggleUserNudgePrivilege(row.username, ch.id)}
+                      >
+                        <i class="priv-dot" class:on={configured}></i>
+                        <span>{ch.label}</span>
+                      </button>
+                    {/each}
+                  </div>
+                </td>
+                <td style="text-align:right;white-space:nowrap">
+                  <button
+                    type="button"
+                    class="btn xs"
+                    class:seal={editingNudgeUser === row.username}
+                    onclick={() => openNudgeEditor(row.username)}
+                  >
+                    {editingNudgeUser === row.username ? "Done" : "Destinations"}
+                  </button>
+                </td>
+              </tr>
+
+              {#if editingNudgeUser === row.username}
+                {@const chMeta = OPERATOR_NUDGE_CHANNELS.find((c) => c.id === editingChannel)!}
+                {@const existing = row.destinations[editingChannel]}
+                <tr class="dest-row">
+                  <td colspan="3">
+                    <div class="dest-editor" in:fly={{ y: -4, duration: 140 }}>
+                      <div class="dest-tabs">
+                        {#each OPERATOR_NUDGE_CHANNELS as ch (ch.id)}
+                          <button
+                            type="button"
+                            class="dest-tab"
+                            class:on={editingChannel === ch.id}
+                            onclick={() => selectEditChannel(row.username, ch.id)}
+                          >
+                            <i class="priv-dot" class:on={Boolean(row.destinations[ch.id]?.target)}></i>
+                            <span>{ch.label}</span>
+                          </button>
+                        {/each}
+                      </div>
+
+                      <form class="dest-form" onsubmit={(e) => submitNudgeDest(e, row.username)}>
+                        <div class="dest-fields">
+                          <label class="dest-field">
+                            <span class="rail-label">
+                              {chMeta.needsToken ? "HTTPS Endpoint URL" : "Destination Email"}
+                            </span>
+                            <input
+                              class="field mono"
+                              placeholder={chMeta.placeholder}
+                              bind:value={destTarget}
+                              oninput={() => (destErr = "")}
+                            />
+                          </label>
+
+                          {#if chMeta.needsToken}
+                            <label class="dest-field">
+                              <span class="rail-label">Bearer Token</span>
+                              <input
+                                class="field mono"
+                                type="password"
+                                autocomplete="new-password"
+                                placeholder={existing?.hasToken ? "•••••••• (saved; enter to rotate)" : "Required bearer token"}
+                                bind:value={destToken}
+                                oninput={() => (destErr = "")}
+                              />
+                            </label>
+                          {/if}
+                        </div>
+
+                        {#if destErr}
+                          <div class="inv-err" role="alert">{destErr}</div>
+                        {/if}
+
+                        <div class="dest-actions">
+                          <button type="submit" class="btn xs seal">Save {chMeta.label}</button>
+                          {#if existing?.target}
+                            <button
+                              type="button"
+                              class="btn xs danger"
+                              onclick={() => {
+                                destTarget = "";
+                                destToken = "";
+                                void store.saveUserNudgeDestination(row.username, editingChannel, "", "");
+                              }}
+                            >
+                              Clear
+                            </button>
+                          {/if}
+                        </div>
+                      </form>
+                    </div>
+                  </td>
+                </tr>
+              {/if}
             {/each}
           </tbody>
         </table>
@@ -399,6 +634,166 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+  .head-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .nudge-allow-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .allow-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 440px;
+  }
+  .allow-form .field {
+    height: 32px;
+    font-size: 12.5px;
+  }
+  .host-list {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--crease);
+    border-radius: var(--r-m);
+    background: var(--well);
+    overflow: hidden;
+  }
+  .host-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--crease);
+  }
+  .host-row:last-child {
+    border-bottom: 0;
+  }
+  .host-id {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .host-name {
+    font-size: 12.5px;
+    color: var(--paper);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .env-lock {
+    font-size: 11px;
+    color: var(--smoke);
+  }
+  .priv-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .priv-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid var(--crease);
+    background: var(--well);
+    color: var(--ash);
+    font: 500 11.5px/1 var(--mono);
+    transition: border-color 0.14s var(--ease), color 0.14s var(--ease), background 0.14s var(--ease);
+  }
+  .priv-chip:hover {
+    border-color: var(--crease-3);
+    color: var(--paper);
+  }
+  .priv-chip.allowed {
+    border-color: var(--crease-3);
+    background: var(--slate-2);
+    color: var(--paper);
+  }
+  .priv-chip.ready {
+    border-color: var(--seal-line);
+    background: var(--seal-dim);
+    color: var(--seal-bright);
+  }
+  .priv-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1px solid var(--smoke);
+    background: transparent;
+    flex: none;
+  }
+  .priv-dot.on {
+    border-color: var(--live);
+    background: var(--live);
+  }
+  .dest-row td {
+    background: var(--well);
+    padding: 14px 16px;
+  }
+  .dest-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .dest-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .dest-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid var(--crease);
+    background: var(--slate);
+    color: var(--silver);
+    font: 500 12px/1 var(--mono);
+    transition: border-color 0.14s var(--ease), color 0.14s var(--ease), background 0.14s var(--ease);
+  }
+  .dest-tab:hover {
+    color: var(--paper);
+    border-color: var(--crease-3);
+  }
+  .dest-tab.on {
+    border-color: var(--seal-line);
+    background: var(--seal-dim);
+    color: var(--seal-bright);
+  }
+  .dest-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .dest-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 10px;
+  }
+  .dest-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .dest-field .field {
+    height: 32px;
+    font-size: 12.5px;
+  }
+  .dest-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   @media (max-width: 860px) {
     .stats-grid {

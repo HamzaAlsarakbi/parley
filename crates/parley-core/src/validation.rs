@@ -8,6 +8,8 @@ pub const MAX_DESCRIPTION_CHARS: usize = 1_000;
 pub const MAX_THREADS_PER_USER: i64 = 100;
 pub const MAX_OPEN_PARLEYS_PER_PAIR: i64 = 50;
 pub const MAX_WEBHOOKS_PER_USER: i64 = 10;
+pub const MAX_GROUPS_PER_USER: i64 = 50;
+pub const MAX_MEMBERS_PER_GROUP: i64 = 50;
 
 pub const RESERVED_USERNAMES: &[&str] = &[
     "api",
@@ -22,6 +24,7 @@ pub const RESERVED_USERNAMES: &[&str] = &[
     "received",
     "sent",
     "resolved",
+    "groups",
     "parleys",
     "threads",
     "sharing",
@@ -171,5 +174,6 @@ mod tests {
         assert!(validate_username("admin").is_err());
         assert!(validate_username("mcp").is_err());
         assert!(validate_username("resolved").is_err());
+        assert!(validate_username("groups").is_err());
     }
 }

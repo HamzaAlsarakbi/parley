@@ -5,7 +5,7 @@
   import { projectColumn, store } from "../lib/mockStore.svelte";
   import { fuzzy, segments } from "../lib/fuzzy";
 
-  type IconKind = "parley" | "thread" | "peer" | "spark" | "chat" | "board" | "settings" | "operator" | "token" | "logout";
+  type IconKind = "parley" | "group" | "thread" | "peer" | "spark" | "chat" | "board" | "settings" | "operator" | "token" | "logout";
 
   interface PalItem {
     id: string;
@@ -61,6 +61,19 @@
         badge,
         badgeTone,
         run: () => void store.openParley(p.id)
+      });
+    }
+
+    for (const g of store.groups) {
+      out.push({
+        id: `g:${g.id}`,
+        group: "Groups",
+        label: `# ${g.name}`,
+        sub: g.description || `${g.members.length} members`,
+        icon: "group",
+        badge: g.mode !== "manual" ? g.mode : undefined,
+        badgeTone: g.mode === "all" ? "live" : "seal",
+        run: () => store.openGroup(g.id)
       });
     }
 
@@ -154,6 +167,7 @@
       { id: "n:received", group: "Pages", label: "Board: Received", sub: "Incoming Parleys", icon: "board", run: () => store.go("received") },
       { id: "n:sent", group: "Pages", label: "Board: Sent", sub: "Outgoing Parleys", icon: "board", run: () => store.go("sent") },
       { id: "n:resolved", group: "Pages", label: "Board: Resolved", sub: "14-day archive", icon: "board", run: () => store.go("resolved") },
+      { id: "n:groups", group: "Pages", label: "Groups", sub: "Threaded boards and home delivery", icon: "group", run: () => store.go("groups") },
       { id: "n:threads", group: "Pages", label: "My threads", sub: "Your permanent endpoints and bindings", icon: "thread", run: () => store.go("threads") },
       { id: "n:peer-threads", group: "Pages", label: "Peer threads", sub: "Threads peers shared with you", icon: "thread", run: () => store.openPeerThreads("all") },
       { id: "n:sharing", group: "Pages", label: "Sharing", sub: "Peer grants and autonomy", icon: "peer", run: () => store.go("sharing") },
@@ -185,6 +199,7 @@
       const perGroup: Record<string, number> = {};
       const limits: Record<string, number> = {
         Parleys: 4,
+        Groups: 3,
         "My threads": 3,
         "Peer threads": 3,
         Peers: 2,
@@ -216,7 +231,7 @@
           his: ms?.idx ?? []
         });
       }
-      const order = ["Parleys", "My threads", "Peer threads", "Peers", "Actions", "Pages"];
+      const order = ["Parleys", "Groups", "My threads", "Peer threads", "Peers", "Actions", "Pages"];
       matched.sort((a, b) => {
         const ga = order.indexOf(a.item.group);
         const gb = order.indexOf(b.item.group);
@@ -359,6 +374,8 @@
             >
               {#if x.icon === "parley"}
                 <svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
+              {:else if x.icon === "group"}
+                <svg class="ic" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18" /></svg>
               {:else if x.icon === "thread"}
                 <svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h13" /><circle cx="19" cy="14" r="2.5" /></svg>
               {:else if x.icon === "peer"}
