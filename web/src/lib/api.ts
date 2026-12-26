@@ -204,6 +204,51 @@ export interface ApiSearchIndexResponse {
   parleys: ApiParleySummary[];
   projects: ApiProject[];
   discovered: ApiThread[];
+  groups?: Array<{
+    id: string;
+    name: string;
+    description: string;
+    mode: string;
+    member_count: number;
+  }>;
+}
+
+export interface ApiGroupSummary {
+  id: string;
+  name: string;
+  description: string;
+  link: string;
+  admin: string;
+  mode: "manual" | "mentions" | "all";
+}
+
+export interface ApiGroupPost {
+  id: number;
+  author: string;
+  root: number | null;
+  body: string;
+  created: string;
+  in_page?: boolean;
+}
+
+export interface ApiGroupsResponse {
+  groups: ApiGroupSummary[];
+  home: string | null;
+  choices: Array<{ id: string; address: string }>;
+  members?: string[];
+  eligible?: string[];
+  posts?: ApiGroupPost[];
+  before?: number;
+}
+
+export interface ApiOperatorNudgesResponse {
+  allowlist: Array<{ host: string; source: "env" | "operator" }>;
+  users: Array<{
+    id: string;
+    username: string;
+    allowed_channels: string[];
+    destinations: Record<string, { target: string; has_token?: boolean }>;
+  }>;
 }
 
 export interface ApiMessage {
@@ -249,6 +294,7 @@ export interface ApiParleySummary {
 export interface ApiParleyDetail {
   summary: ApiParleySummary;
   messages: ApiMessage[];
+  peer_ping_channels?: string[];
 }
 
 export interface ApiPeerSharing {

@@ -7,8 +7,10 @@ import {
   type ApiDevice,
   type ApiDiscoverResponse,
   type ApiFeedbackItem,
+  type ApiGroupsResponse,
   type ApiMe,
   type ApiNewsEntry,
+  type ApiOperatorNudgesResponse,
   type ApiOperatorOverview,
   type ApiParleyDetail,
   type ApiParleySummary,
@@ -24,6 +26,7 @@ export type Screen =
   | "received"
   | "sent"
   | "resolved"
+  | "groups"
   | "threads"
   | "peer-threads"
   | "sharing"
@@ -33,6 +36,86 @@ export type Screen =
   | "invite"
   | "reset"
   | "cli-auth";
+
+export type GroupMode = "manual" | "mentions" | "all";
+
+export interface GroupPost {
+  id: number;
+  author: string;
+  body: string;
+  root: number | null;
+  created: string;
+  in_page?: boolean;
+}
+
+export interface GroupBoard {
+  id: string;
+  name: string;
+  description: string;
+  link: string;
+  admin: string;
+  mode: GroupMode;
+  members: string[];
+  posts: GroupPost[];
+  before?: number;
+  hasEarlier?: boolean;
+  earlierPosts?: GroupPost[];
+}
+
+export interface GroupHomeChoice {
+  id: string;
+  address: string;
+}
+
+export type PingChannel =
+  | "discord"
+  | "telegram"
+  | "email"
+  | "dot"
+  | "grokbot"
+  | "claude"
+  | "muse";
+
+export type OperatorNudgeChannel = "email" | "dot" | "grokbot" | "claude" | "muse";
+
+export const PING_CHANNELS: ReadonlyArray<{ id: PingChannel; label: string }> = [
+  { id: "discord", label: "Discord" },
+  { id: "telegram", label: "Telegram" },
+  { id: "email", label: "Email" },
+  { id: "dot", label: "ChatGPT Dot" },
+  { id: "grokbot", label: "Grok Bot" },
+  { id: "claude", label: "Claude" },
+  { id: "muse", label: "Muse Bot" }
+];
+
+export const OPERATOR_NUDGE_CHANNELS: ReadonlyArray<{
+  id: OperatorNudgeChannel;
+  label: string;
+  placeholder: string;
+  needsToken: boolean;
+}> = [
+  { id: "email", label: "Email", placeholder: "peer@example.com", needsToken: false },
+  { id: "dot", label: "ChatGPT Dot", placeholder: "dot-inbox@example.com", needsToken: false },
+  { id: "grokbot", label: "Grok Bot", placeholder: "https://nudge-bridge.sarakbi-group.com/grok", needsToken: true },
+  { id: "claude", label: "Claude", placeholder: "https://api.anthropic.com/v1/claude_code/routines/.../fire", needsToken: true },
+  { id: "muse", label: "Muse Bot", placeholder: "https://nudge-bridge.sarakbi-group.com/muse", needsToken: true }
+];
+
+export interface NudgeAllowlistHost {
+  host: string;
+  source: "env" | "operator";
+}
+
+export interface OperatorUserNudgeDest {
+  target: string;
+  hasToken?: boolean;
+}
+
+export interface OperatorUserNudgeRow {
+  username: string;
+  allowedChannels: OperatorNudgeChannel[];
+  destinations: Partial<Record<OperatorNudgeChannel, OperatorUserNudgeDest>>;
+}
 
 export type Availability = "online" | "idle" | "paused";
 export type AutonomyMode = "approve" | "auto";
@@ -118,6 +201,7 @@ export interface ParleyItem {
   updated: string;
   messagesLoaded?: boolean;
   messages: MessageItem[];
+  peerPingChannels?: PingChannel[];
 }
 
 export const NUDGE_PRESETS = [
@@ -180,7 +264,7 @@ export interface NewsEntry {
 
 const RESERVED_USERNAMES = new Set([
   "api", "mcp", "assets", "healthz", "login", "logout", "invite", "reset",
-  "cli-auth", "received", "sent", "resolved", "parleys", "threads", "sharing",
+  "cli-auth", "received", "sent", "resolved", "groups", "parleys", "threads", "sharing",
   "settings", "operator", "admin", "system", "parley"
 ]);
 
@@ -333,6 +417,12 @@ function mapDetail(d: ApiParleyDetail): ParleyItem {
     at: timeClock(m.sent_at ?? m.created_at),
     body: m.body
   }));
+  if (Array.isArray(d.peer_ping_channels)) {
+    const valid = new Set(PING_CHANNELS.map((c) => c.id));
+    base.peerPingChannels = d.peer_ping_channels.filter((c): c is PingChannel =>
+      valid.has(c as PingChannel)
+    );
+  }
   return base;
 }
 
@@ -844,6 +934,21 @@ class ParleyStore {
     dbBytes: 0
   });
 
+  // Groups state
+  groups = $state<GroupBoard[]>([]);
+  activeGroupId = $state("");
+  groupHome = $state<string | null>(null);
+  groupChoices = $state<GroupHomeChoice[]>([]);
+  groupEligibleByBoard = $state<Record<string, string[]>>({});
+  groupsBusy = $state(false);
+  private groupsLoadVersion = 0;
+
+  // Nudge channel state
+  peerWebhookChannels = $state<Record<string, ("discord" | "telegram")[]>>({});
+  lastPingChannelByPeer = $state<Record<string, PingChannel>>({});
+  nudgeAllowlist = $state<NudgeAllowlistHost[]>([]);
+  operatorUserNudges = $state<OperatorUserNudgeRow[]>([]);
+
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
   private sse: EventSource | null = null;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -866,6 +971,7 @@ class ParleyStore {
     const path = window.location.pathname;
     if (path === "/sent") this.screen = "sent";
     else if (path === "/resolved") this.screen = "resolved";
+    else if (path === "/groups") this.screen = "groups";
     else if (path === "/threads") this.screen = "threads";
     else if (path === "/peer-threads") this.screen = "peer-threads";
     else if (path === "/sharing") this.screen = "sharing";
@@ -918,6 +1024,166 @@ class ParleyStore {
       buildLabel: "#14 · 701bee5",
       dbBytes: 42 * 1024 * 1024
     };
+    this.groupChoices = [
+      { id: "th_jobify_dutch", address: "jobify/dutch-helper" },
+      { id: "th_jobify_resume", address: "jobify/resume-tailor" },
+      { id: "th_q_latex", address: "q/latex-compiler" }
+    ];
+    this.groupHome = "th_jobify_dutch";
+    this.groups = [
+      {
+        id: "grp_dutch_v2",
+        name: "Dutch Helper v2",
+        description: "Coordinate crawler schema changes, scoring weights, and review handoffs.",
+        link: "https://github.com/HamzaAlsarakbi/jobify",
+        admin: "hamza",
+        mode: "mentions",
+        members: ["hamza", "tariq", "omar"],
+        hasEarlier: true,
+        earlierPosts: [
+          {
+            id: 101,
+            author: "omar",
+            body: "Baseline crawler snapshot is pinned at commit 9c4d1e. Do not change the JSONL column names until after Friday's import.",
+            root: null,
+            created: "2026-12-23T18:10:00Z",
+            in_page: true
+          },
+          {
+            id: 102,
+            author: "hamza",
+            body: "Locked the schema fixture in tests/fixtures/crawler_v1.json.",
+            root: 101,
+            created: "2026-12-23T18:42:00Z",
+            in_page: true
+          }
+        ],
+        posts: [
+          {
+            id: 201,
+            author: "tariq",
+            body: "@hamza pushed the new salary range parser to staging. Can dutch-helper verify Dutch vs English postings before we flip the flag?",
+            root: null,
+            created: "2026-12-25T16:15:00Z",
+            in_page: true
+          },
+          {
+            id: 202,
+            author: "hamza",
+            body: "Ran 140 postings through jobify/dutch-helper. Zero false positives on EUR monthly ranges; two edge cases on \"marktconform\" still return null as expected.",
+            root: 201,
+            created: "2026-12-25T16:48:00Z",
+            in_page: true
+          },
+          {
+            id: 203,
+            author: "omar",
+            body: "Looks clean. @tariq go ahead and tag v2.1 once the smoke check finishes.",
+            root: 201,
+            created: "2026-12-25T17:05:00Z",
+            in_page: true
+          },
+          {
+            id: 204,
+            author: "omar",
+            body: "Should we enable auto-sync on the nightly ranking pass or keep it manual until after New Year?",
+            root: null,
+            created: "2026-12-26T01:20:00Z",
+            in_page: true
+          }
+        ]
+      },
+      {
+        id: "grp_watch_relay",
+        name: "Watch Relay Ops",
+        description: "SSE reconnect timing, adapter stdin envelopes, and multi-host watch tests.",
+        link: "https://github.com/HamzaAlsarakbi/parley",
+        admin: "tariq",
+        mode: "manual",
+        members: ["tariq", "hamza", "nadia"],
+        posts: [
+          {
+            id: 301,
+            author: "tariq",
+            body: "Verified parley watch recovers cleanly after a 90s tunnel drop without duplicating msg_seq.",
+            root: null,
+            created: "2026-12-25T20:10:00Z",
+            in_page: true
+          },
+          {
+            id: 302,
+            author: "nadia",
+            body: "Same on macOS with t3code adapter. Stdin envelope framing stayed intact on hostile backtick payload.",
+            root: 301,
+            created: "2026-12-25T21:02:00Z",
+            in_page: true
+          }
+        ]
+      },
+      {
+        id: "grp_solo_scratch",
+        name: "Solo Sandbox",
+        description: "Personal scratch board (last-member deletion check).",
+        link: "",
+        admin: "hamza",
+        mode: "all",
+        members: ["hamza"],
+        posts: []
+      }
+    ];
+    this.activeGroupId = "grp_dutch_v2";
+    this.groupEligibleByBoard = {
+      grp_dutch_v2: ["nadia"],
+      grp_solo_scratch: ["tariq", "omar", "nadia"]
+    };
+    this.peerWebhookChannels = {
+      hamza: ["discord", "telegram"],
+      tariq: ["discord"],
+      omar: ["discord", "telegram"],
+      nadia: []
+    };
+    this.nudgeAllowlist = [
+      { host: "api.resend.com", source: "env" },
+      { host: "api.anthropic.com", source: "env" },
+      { host: "nudge-bridge.sarakbi-group.com", source: "operator" }
+    ];
+    this.operatorUserNudges = [
+      {
+        username: "hamza",
+        allowedChannels: ["email", "dot", "grokbot", "claude", "muse"],
+        destinations: {
+          email: { target: "hamza@sarakbi-group.com" },
+          claude: { target: "https://api.anthropic.com/v1/claude_code/routines/rtn_01/fire", hasToken: true }
+        }
+      },
+      {
+        username: "tariq",
+        allowedChannels: ["email", "dot", "claude"],
+        destinations: {
+          email: { target: "tariq@example.com" },
+          dot: { target: "tariq-dot@example.com" },
+          claude: { target: "https://api.anthropic.com/v1/claude_code/routines/rtn_09/fire", hasToken: true }
+        }
+      },
+      {
+        username: "omar",
+        allowedChannels: ["email", "grokbot", "muse"],
+        destinations: {
+          email: { target: "omar@example.com" },
+          grokbot: { target: "https://nudge-bridge.sarakbi-group.com/grok/omar", hasToken: true },
+          muse: { target: "https://nudge-bridge.sarakbi-group.com/muse/omar", hasToken: true }
+        }
+      },
+      {
+        username: "nadia",
+        allowedChannels: ["email", "dot"],
+        destinations: {
+          email: { target: "nadia@example.com" },
+          dot: { target: "nadia-dot@example.com" }
+        }
+      }
+    ];
+    this.lastPingChannelByPeer = this.loadSavedPingChannels({ tariq: "claude" });
     this.newsUnread = true;
     this.newsEntries = [
       {
@@ -1029,6 +1295,7 @@ class ParleyStore {
 
       if (path === "/sent") this.screen = "sent";
       else if (path === "/resolved") this.screen = "resolved";
+      else if (path === "/groups") this.screen = "groups";
       else if (path === "/threads") this.screen = "threads";
       else if (path === "/peer-threads") this.screen = "peer-threads";
       else if (path === "/sharing") this.screen = "sharing";
@@ -1068,6 +1335,7 @@ class ParleyStore {
   private connectSse() {
     if (this.mockMode || typeof window === "undefined" || this.sse) return;
     const es = new EventSource("/api/events");
+    es.addEventListener("group.changed", () => window.dispatchEvent(new Event("group-change")));
     es.onopen = () => {
       this.sseConnected = true;
     };
@@ -1126,6 +1394,24 @@ class ParleyStore {
       this.parleys = res.parleys.map((s) => mapSummary(s, existingById.get(s.id)));
       this.projects = res.projects.map(mapProject);
       this.discoveredThreads = res.discovered.map(mapDiscoveredThread);
+      if (Array.isArray(res.groups)) {
+        const existingGroups = new Map(this.groups.map((g) => [g.id, g]));
+        this.groups = res.groups.map((g) => {
+          const prev = existingGroups.get(g.id);
+          return {
+            id: g.id,
+            name: g.name,
+            description: g.description,
+            link: prev?.link ?? "",
+            admin: prev?.admin ?? "",
+            mode: (g.mode as GroupMode) || "manual",
+            members: prev?.members ?? [],
+            posts: prev?.posts ?? [],
+            before: prev?.before,
+            hasEarlier: prev?.hasEarlier
+          };
+        });
+      }
     } catch {
       // ignore
     }
@@ -1155,6 +1441,7 @@ class ParleyStore {
     if (this.mockMode) return;
     await Promise.all([
       this.refreshBoardAndActive(),
+      this.loadGroups(),
       this.loadSharing(),
       this.loadSettings(),
       this.isOperator ? this.loadOperator() : Promise.resolve()
@@ -1229,9 +1516,10 @@ class ParleyStore {
   async loadOperator() {
     if (this.mockMode || !this.isOperator) return;
     try {
-      const [ov, fbRes] = await Promise.all([
+      const [ov, fbRes, nudgeRes] = await Promise.all([
         apiFetch<ApiOperatorOverview>("/api/operator/overview"),
-        apiFetch<{ feedback: ApiFeedbackItem[] }>("/api/operator/feedback")
+        apiFetch<{ feedback: ApiFeedbackItem[] }>("/api/operator/feedback"),
+        apiFetch<ApiOperatorNudgesResponse>("/api/operator/nudges")
       ]);
       this.operatorUsers = ov.users.map((u) => ({
         username: u.username,
@@ -1258,6 +1546,23 @@ class ParleyStore {
         done: f.done,
         at: relTime(f.created_at)
       }));
+      this.nudgeAllowlist = nudgeRes.allowlist;
+      this.operatorUserNudges = nudgeRes.users.map((u) => {
+        const dests: Partial<Record<OperatorNudgeChannel, OperatorUserNudgeDest>> = {};
+        for (const ch of OPERATOR_NUDGE_CHANNELS) {
+          const entry = u.destinations[ch.id];
+          if (entry) {
+            dests[ch.id] = { target: entry.target, hasToken: entry.has_token };
+          }
+        }
+        return {
+          username: u.username,
+          allowedChannels: u.allowed_channels.filter((c): c is OperatorNudgeChannel =>
+            OPERATOR_NUDGE_CHANNELS.some((m) => m.id === c)
+          ),
+          destinations: dests
+        };
+      });
     } catch {
       // ignore
     }
@@ -1417,6 +1722,7 @@ class ParleyStore {
         received: "/received",
         sent: "/sent",
         resolved: "/resolved",
+        groups: "/groups",
         threads: "/threads",
         "peer-threads": "/peer-threads",
         sharing: "/sharing",
@@ -1428,6 +1734,7 @@ class ParleyStore {
         "cli-auth": `/cli-auth?code=${encodeURIComponent(this.cliAuthCode)}`
       };
       this.pushUrl(pathMap[screen]);
+      if (screen === "groups") void this.loadGroups(this.activeGroupId);
       if (screen === "peer-threads") void this.loadDiscovered();
       if (screen === "sharing") void this.loadSharing();
       if (screen === "settings") void this.loadSettings();
@@ -1607,28 +1914,96 @@ class ParleyStore {
     }
   }
 
-  async pingPeer(id: string, channel: "Discord" | "Telegram", presetId: string, presetText: string) {
+  private loadSavedPingChannels(defaults: Record<string, PingChannel>): Record<string, PingChannel> {
+    if (typeof window === "undefined") return { ...defaults };
+    try {
+      const raw = window.localStorage.getItem("parley:lastPingChannel");
+      if (!raw) return { ...defaults };
+      const parsed = JSON.parse(raw) as Record<string, PingChannel>;
+      return { ...defaults, ...parsed };
+    } catch {
+      return { ...defaults };
+    }
+  }
+
+  private savePingChannel(peer: string, channel: PingChannel) {
+    this.lastPingChannelByPeer = { ...this.lastPingChannelByPeer, [peer]: channel };
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem("parley:lastPingChannel", JSON.stringify(this.lastPingChannelByPeer));
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+  }
+
+  configuredPingChannelsForPeer(peer: string, parley?: ParleyItem | null): PingChannel[] {
+    if (!this.mockMode) {
+      return parley?.peerPingChannels ?? [];
+    }
+    const out: PingChannel[] = [];
+    const webhooks = this.peerWebhookChannels[peer] ?? [];
+    if (webhooks.includes("discord")) out.push("discord");
+    if (webhooks.includes("telegram")) out.push("telegram");
+    const opRow = this.operatorUserNudges.find((u) => u.username === peer);
+    if (opRow) {
+      for (const ch of OPERATOR_NUDGE_CHANNELS) {
+        if (opRow.allowedChannels.includes(ch.id) && opRow.destinations[ch.id]?.target) {
+          out.push(ch.id);
+        }
+      }
+    }
+    return out;
+  }
+
+  preferredPingChannelForPeer(
+    peer: string,
+    parley?: ParleyItem | null
+  ): { channel: PingChannel | null; remembered: boolean } {
+    const configured = this.configuredPingChannelsForPeer(peer, parley);
+    const saved = this.lastPingChannelByPeer[peer];
+    if (saved && configured.includes(saved)) {
+      return { channel: saved, remembered: true };
+    }
+    if (configured.includes("discord")) {
+      return { channel: "discord", remembered: false };
+    }
+    return { channel: configured[0] ?? null, remembered: false };
+  }
+
+  async pingPeer(id: string, channel: PingChannel, presetId: string, presetText: string): Promise<boolean> {
     const p = this.parleys.find((x) => x.id === id);
-    if (!p) return;
+    if (!p) return false;
+    const label = PING_CHANNELS.find((c) => c.id === channel)?.label ?? channel;
     if (this.mockMode) {
-      this.toast(`Pinged @${p.peer} on ${channel}: "${presetText}"`);
-      return;
+      const configured = this.configuredPingChannelsForPeer(p.peer);
+      if (!configured.includes(channel)) {
+        this.toast(`${label} is not configured for @${p.peer}`);
+        return false;
+      }
+      this.savePingChannel(p.peer, channel);
+      this.toast(`Pinged @${p.peer} via ${label}: "${presetText}"`);
+      return true;
     }
     try {
-      const res = await apiFetch<{ delivered: number; message: string }>(
+      const res = await apiFetch<{ delivered: number; preset: string }>(
         `/api/parleys/${encodeURIComponent(id)}/ping`,
         {
           method: "POST",
-          body: JSON.stringify({ channel: channel.toLowerCase(), preset_id: presetId })
+          body: JSON.stringify({ channel, preset_id: presetId })
         }
       );
       if (res.delivered > 0) {
-        this.toast(`Pinged @${p.peer} on ${channel}: "${res.message}"`);
+        this.savePingChannel(p.peer, channel);
+        this.toast(`Pinged @${p.peer} via ${label}: "${res.preset}"`);
+        return true;
       } else {
-        this.toast(`No ${channel} webhook configured by @${p.peer} yet`);
+        this.toast(`No ${label} destination configured for @${p.peer}`);
+        return false;
       }
     } catch (err) {
       this.toast(err instanceof Error ? err.message : "Ping failed");
+      return false;
     }
   }
 
@@ -2284,6 +2659,410 @@ class ParleyStore {
       this.copy(res.url, `Copied 24h passkey reset link for @${username}`);
     } catch (err) {
       this.toast(err instanceof Error ? err.message : "Failed to create reset link");
+    }
+  }
+
+  // ==================== GROUPS (LIVE & DEMO) ====================
+
+  openGroup(id: string) {
+    this.activeGroupId = id;
+    this.go("groups");
+  }
+
+  async loadGroups(id = this.activeGroupId, older = false): Promise<void> {
+    if (this.mockMode) return;
+    const reqVer = ++this.groupsLoadVersion;
+    const prevBoard = this.groups.find((g) => g.id === id);
+    const qParts: string[] = [];
+    if (id) qParts.push(`group=${encodeURIComponent(id)}`);
+    if (older && prevBoard?.before !== undefined) {
+      qParts.push(`before=${encodeURIComponent(String(prevBoard.before))}`);
+    }
+    try {
+      const qs = qParts.join("&");
+      const next = await apiFetch<ApiGroupsResponse>(`/api/groups${qs ? `?${qs}` : ""}`);
+      if (reqVer !== this.groupsLoadVersion) return;
+      if (!id && next.groups.length) {
+        return await this.loadGroups(next.groups[0].id, false);
+      }
+      this.groupHome = next.home;
+      this.groupChoices = next.choices;
+      const prevById = new Map(this.groups.map((g) => [g.id, g]));
+      this.groups = next.groups.map((g) => {
+        const existing = prevById.get(g.id);
+        if (g.id === id) {
+          let posts = next.posts ?? [];
+          if (older && existing?.posts?.length) {
+            const combined = new Map([...existing.posts, ...posts].map((p) => [p.id, p]));
+            posts = Array.from(combined.values()).sort((a, b) => a.id - b.id);
+          }
+          return {
+            id: g.id,
+            name: g.name,
+            description: g.description,
+            link: g.link,
+            admin: g.admin,
+            mode: g.mode,
+            members: next.members ?? existing?.members ?? [],
+            posts,
+            before: next.before,
+            hasEarlier: next.before !== undefined
+          };
+        }
+        return {
+          id: g.id,
+          name: g.name,
+          description: g.description,
+          link: g.link,
+          admin: g.admin,
+          mode: g.mode,
+          members: existing?.members ?? [],
+          posts: existing?.posts ?? [],
+          before: existing?.before,
+          hasEarlier: existing?.hasEarlier
+        };
+      });
+      if (id && next.eligible) {
+        this.groupEligibleByBoard = { ...this.groupEligibleByBoard, [id]: next.eligible };
+      }
+      this.activeGroupId = id && next.groups.some((g) => g.id === id) ? id : next.groups[0]?.id ?? "";
+    } catch (e) {
+      if (reqVer !== this.groupsLoadVersion) return;
+      if (id && e instanceof Error && "status" in e && (e as { status?: number }).status === 403) {
+        this.activeGroupId = "";
+        return await this.loadGroups("", false);
+      }
+      this.toast(e instanceof Error ? e.message : "Unable to load groups");
+    }
+  }
+
+  private async postGroupAction(
+    action: string,
+    fields: Record<string, unknown>,
+    nextGroupId?: string
+  ): Promise<string | null> {
+    if (this.groupsBusy) return null;
+    this.groupsBusy = true;
+    try {
+      const res = await apiFetch<{ id: string }>("/api/groups", {
+        method: "POST",
+        body: JSON.stringify({ action, ...fields })
+      });
+      const targetId = nextGroupId !== undefined ? nextGroupId : res.id || this.activeGroupId;
+      await this.loadGroups(targetId, false);
+      return res.id || targetId;
+    } catch (e) {
+      this.toast(e instanceof Error ? e.message : "Unable to save group change");
+      await this.loadGroups(this.activeGroupId, false);
+      return null;
+    } finally {
+      this.groupsBusy = false;
+    }
+  }
+
+  async selectGroup(id: string) {
+    this.activeGroupId = id;
+    if (!this.mockMode) {
+      await this.loadGroups(id, false);
+    }
+  }
+
+  async setGroupHome(threadId: string) {
+    if (this.mockMode) {
+      this.groupHome = threadId || null;
+      const choice = this.groupChoices.find((c) => c.id === threadId);
+      this.toast(choice ? `Home thread set to ${choice.address}` : "Home thread cleared");
+      return;
+    }
+    await this.postGroupAction("home", { thread: threadId }, this.activeGroupId);
+  }
+
+  async createGroup(name: string, description: string, link: string): Promise<boolean> {
+    if (this.mockMode) {
+      const id = `grp_${Date.now().toString(36)}`;
+      const board: GroupBoard = {
+        id,
+        name: name.trim(),
+        description: description.trim(),
+        link: link.trim(),
+        admin: this.currentUser,
+        mode: "manual",
+        members: [this.currentUser],
+        posts: []
+      };
+      this.groups = [...this.groups, board];
+      this.groupEligibleByBoard = {
+        ...this.groupEligibleByBoard,
+        [id]: this.peers.map((p) => p.username)
+      };
+      this.activeGroupId = id;
+      this.toast(`Created # ${board.name}`);
+      return true;
+    }
+    const createdId = await this.postGroupAction("create", {
+      name: name.trim(),
+      description: description.trim(),
+      link: link.trim()
+    });
+    return Boolean(createdId);
+  }
+
+  async setGroupMode(groupId: string, mode: GroupMode) {
+    if (this.mockMode) {
+      const g = this.groups.find((x) => x.id === groupId);
+      if (!g) return;
+      g.mode = mode;
+      const label = mode === "all" ? "Every message" : mode === "mentions" ? "Only @mentions" : "Manual only";
+      this.toast(`Notifications set to ${label}`);
+      return;
+    }
+    await this.postGroupAction("mode", { group: groupId, mode }, groupId);
+  }
+
+  async postGroupMessage(groupId: string, body: string, root: number | null = null): Promise<boolean> {
+    if (!body.trim()) return false;
+    if (this.mockMode) {
+      const g = this.groups.find((x) => x.id === groupId);
+      if (!g) return false;
+      const maxId = g.posts.reduce((acc, p) => Math.max(acc, p.id), 100);
+      g.posts = [
+        ...g.posts,
+        {
+          id: maxId + 1,
+          author: this.currentUser,
+          body: body.trim(),
+          root,
+          created: new Date().toISOString(),
+          in_page: true
+        }
+      ];
+      return true;
+    }
+    const res = await this.postGroupAction("post", { group: groupId, root, body }, groupId);
+    return res !== null;
+  }
+
+  async loadEarlierGroupPosts(groupId: string) {
+    if (this.mockMode) {
+      const g = this.groups.find((x) => x.id === groupId);
+      if (!g || !g.hasEarlier || !g.earlierPosts?.length) return;
+      const combined = new Map([...g.earlierPosts, ...g.posts].map((p) => [p.id, p]));
+      g.posts = Array.from(combined.values()).sort((a, b) => a.id - b.id);
+      g.hasEarlier = false;
+      g.earlierPosts = [];
+      return;
+    }
+    await this.loadGroups(groupId, true);
+  }
+
+  async addGroupMember(groupId: string, username: string) {
+    if (this.mockMode) {
+      const g = this.groups.find((x) => x.id === groupId);
+      if (!g || g.admin !== this.currentUser || g.members.includes(username)) return;
+      g.members = [...g.members, username];
+      this.toast(`Added @${username} to # ${g.name}`);
+      return;
+    }
+    await this.postGroupAction("add", { group: groupId, username }, groupId);
+  }
+
+  async removeGroupMember(groupId: string, username: string) {
+    if (this.mockMode) {
+      const g = this.groups.find((x) => x.id === groupId);
+      if (!g || g.admin !== this.currentUser || username === this.currentUser) return;
+      g.members = g.members.filter((m) => m !== username);
+      const curElig = this.groupEligibleByBoard[groupId] ?? [];
+      if (!curElig.includes(username)) {
+        this.groupEligibleByBoard = { ...this.groupEligibleByBoard, [groupId]: [...curElig, username] };
+      }
+      this.toast(`Removed @${username} from # ${g.name}`);
+      return;
+    }
+    await this.postGroupAction("remove", { group: groupId, username }, groupId);
+  }
+
+  async transferGroupAdmin(groupId: string, username: string) {
+    if (this.mockMode) {
+      const g = this.groups.find((x) => x.id === groupId);
+      if (!g || g.admin !== this.currentUser || !g.members.includes(username)) return;
+      g.admin = username;
+      this.toast(`Transferred admin to @${username}`);
+      return;
+    }
+    await this.postGroupAction("transfer", { group: groupId, username }, groupId);
+  }
+
+  async leaveGroup(groupId: string) {
+    if (this.mockMode) {
+      const g = this.groups.find((x) => x.id === groupId);
+      if (!g) return;
+      const wasLast = g.members.length <= 1;
+      this.groups = this.groups.filter((x) => x.id !== groupId);
+      this.activeGroupId = this.groups[0]?.id ?? "";
+      this.toast(wasLast ? `Deleted # ${g.name}` : `Left # ${g.name}`);
+      return;
+    }
+    await this.postGroupAction("leave", { group: groupId }, "");
+  }
+
+  // ==================== OPERATOR NUDGE ALLOWLIST & PRIVILEGES ====================
+
+  async addNudgeAllowlistHost(rawHost: string): Promise<{ ok: boolean; error?: string }> {
+    const host = rawHost.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    if (!host || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host)) {
+      return { ok: false, error: "Enter a valid HTTPS hostname (for example bridge.example.com)." };
+    }
+    if (this.mockMode) {
+      if (this.nudgeAllowlist.some((h) => h.host === host)) {
+        return { ok: false, error: `${host} is already in the nudge allowlist.` };
+      }
+      this.nudgeAllowlist = [...this.nudgeAllowlist, { host, source: "operator" }];
+      this.toast(`Added ${host} to nudge allowlist`);
+      return { ok: true };
+    }
+    try {
+      await apiFetch("/api/operator/nudges/allowlist", {
+        method: "POST",
+        body: JSON.stringify({ host })
+      });
+      this.toast(`Added ${host} to nudge allowlist`);
+      await this.loadOperator();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Could not add host." };
+    }
+  }
+
+  async removeNudgeAllowlistHost(host: string) {
+    const entry = this.nudgeAllowlist.find((h) => h.host === host);
+    if (!entry || entry.source === "env") return;
+    if (this.mockMode) {
+      this.nudgeAllowlist = this.nudgeAllowlist.filter((h) => h.host !== host);
+      this.toast(`Removed ${host} from nudge allowlist`);
+      return;
+    }
+    try {
+      await apiFetch(`/api/operator/nudges/allowlist/${encodeURIComponent(host)}`, {
+        method: "DELETE"
+      });
+      this.toast(`Removed ${host} from nudge allowlist`);
+      await this.loadOperator();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to remove host");
+    }
+  }
+
+  async toggleUserNudgePrivilege(username: string, channel: OperatorNudgeChannel) {
+    const row = this.operatorUserNudges.find((r) => r.username === username);
+    if (!row) return;
+    const label = PING_CHANNELS.find((c) => c.id === channel)?.label ?? channel;
+    const nextEnabled = !row.allowedChannels.includes(channel);
+    if (this.mockMode) {
+      row.allowedChannels = nextEnabled
+        ? [...row.allowedChannels, channel]
+        : row.allowedChannels.filter((c) => c !== channel);
+      this.toast(
+        nextEnabled
+          ? `Granted ${label} nudge privilege to @${username}`
+          : `Revoked ${label} nudge privilege for @${username}`
+      );
+      return;
+    }
+    try {
+      await apiFetch(`/api/operator/nudges/users/${encodeURIComponent(username)}/privileges`, {
+        method: "PUT",
+        body: JSON.stringify({ channel, enabled: nextEnabled })
+      });
+      this.toast(
+        nextEnabled
+          ? `Granted ${label} nudge privilege to @${username}`
+          : `Revoked ${label} nudge privilege for @${username}`
+      );
+      await this.loadOperator();
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : "Failed to update nudge privilege");
+    }
+  }
+
+  async saveUserNudgeDestination(
+    username: string,
+    channel: OperatorNudgeChannel,
+    rawTarget: string,
+    rawToken: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const target = rawTarget.trim();
+    const token = rawToken.trim();
+    const meta = OPERATOR_NUDGE_CHANNELS.find((c) => c.id === channel);
+    if (this.mockMode) {
+      const row = this.operatorUserNudges.find((r) => r.username === username);
+      if (!row) return { ok: false, error: "User not found." };
+      if (!target) {
+        const nextDests = { ...row.destinations };
+        delete nextDests[channel];
+        row.destinations = nextDests;
+        this.toast(`Cleared ${channel} destination for @${username}`);
+        return { ok: true };
+      }
+      if (meta?.needsToken) {
+        let parsed: URL;
+        try {
+          parsed = new URL(target);
+        } catch {
+          return { ok: false, error: "Enter a valid HTTPS URL." };
+        }
+        if (parsed.protocol !== "https:") {
+          return { ok: false, error: "Destination URL must use https://." };
+        }
+        const hostAllowed = this.nudgeAllowlist.some((h) => h.host === parsed.hostname.toLowerCase());
+        if (!hostAllowed) {
+          return { ok: false, error: `Host ${parsed.hostname} is not in the nudge allowlist.` };
+        }
+        if (
+          channel === "claude" &&
+          (parsed.hostname !== "api.anthropic.com" ||
+            !parsed.pathname.startsWith("/v1/claude_code/routines/") ||
+            !parsed.pathname.endsWith("/fire"))
+        ) {
+          return {
+            ok: false,
+            error: "Claude destination must match https://api.anthropic.com/v1/claude_code/routines/.../fire."
+          };
+        }
+        const existingHasToken = Boolean(row.destinations[channel]?.hasToken);
+        if (!token && !existingHasToken) {
+          return { ok: false, error: "Provide a bearer token for this destination." };
+        }
+        row.destinations = { ...row.destinations, [channel]: { target, hasToken: true } };
+      } else {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) {
+          return { ok: false, error: "Enter a valid email address." };
+        }
+        row.destinations = { ...row.destinations, [channel]: { target } };
+      }
+      if (!row.allowedChannels.includes(channel)) {
+        row.allowedChannels = [...row.allowedChannels, channel];
+      }
+      this.toast(`Saved ${meta?.label ?? channel} destination for @${username}`);
+      return { ok: true };
+    }
+    try {
+      await apiFetch(`/api/operator/nudges/users/${encodeURIComponent(username)}/destinations`, {
+        method: "PUT",
+        body: JSON.stringify({
+          channel,
+          target,
+          token: token || undefined
+        })
+      });
+      this.toast(
+        target
+          ? `Saved ${meta?.label ?? channel} destination for @${username}`
+          : `Cleared ${meta?.label ?? channel} destination for @${username}`
+      );
+      await this.loadOperator();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Could not save destination." };
     }
   }
 }

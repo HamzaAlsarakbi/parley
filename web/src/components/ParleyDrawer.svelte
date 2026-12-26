@@ -1,23 +1,59 @@
 <script lang="ts">
   import { fade, fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
-  import { NUDGE_PRESETS, projectColumn, store } from "../lib/mockStore.svelte";
+  import {
+    NUDGE_PRESETS,
+    PING_CHANNELS,
+    projectColumn,
+    store,
+    type PingChannel
+  } from "../lib/mockStore.svelte";
   import InfoTip from "./InfoTip.svelte";
 
   const parley = $derived(store.activeParley);
   const col = $derived(parley ? projectColumn(parley) : "");
   const draft = $derived(parley?.messages.find((m) => m.state === "draft") ?? null);
+  const configuredChannels = $derived<PingChannel[]>(
+    parley ? store.configuredPingChannelsForPeer(parley.peer, parley) : []
+  );
+  const preferredPing = $derived(
+    parley
+      ? store.preferredPingChannelForPeer(parley.peer, parley)
+      : { channel: null as PingChannel | null, remembered: false }
+  );
 
   let draftText = $state("");
   let replyText = $state("");
-  let pingChannel = $state<"Discord" | "Telegram">("Discord");
+  let pingChannel = $state<PingChannel | null>(null);
   let pingPresetId = $state<string>(NUDGE_PRESETS[0].id);
+  let pingSending = $state(false);
   let pingJustSent = $state(false);
+  let lastParleyId = $state<string | null>(null);
+
+  const selectedChannelLabel = $derived(
+    PING_CHANNELS.find((c) => c.id === pingChannel)?.label ?? ""
+  );
+  const isRememberedSelection = $derived(
+    Boolean(
+      parley &&
+        pingChannel &&
+        store.lastPingChannelByPeer[parley.peer] === pingChannel &&
+        configuredChannels.includes(pingChannel)
+    )
+  );
 
   $effect(() => {
-    draftText = draft?.body ?? "";
-    replyText = "";
-    pingJustSent = false;
+    const pid = parley?.id ?? null;
+    if (pid !== lastParleyId) {
+      lastParleyId = pid;
+      draftText = draft?.body ?? "";
+      replyText = "";
+      pingJustSent = false;
+      pingSending = false;
+      pingChannel = preferredPing.channel;
+    } else if (!pingChannel || !configuredChannels.includes(pingChannel)) {
+      pingChannel = preferredPing.channel;
+    }
   });
 
   function formatInlineCode(text: string): { kind: "text" | "code"; value: string }[] {
@@ -30,11 +66,15 @@
   }
 
   async function sendPing() {
-    if (!parley) return;
+    if (!parley || !pingChannel || pingSending) return;
     const preset = NUDGE_PRESETS.find((x) => x.id === pingPresetId) ?? NUDGE_PRESETS[0];
-    pingJustSent = true;
-    await store.pingPeer(parley.id, pingChannel, preset.id, preset.text);
-    setTimeout(() => (pingJustSent = false), 2200);
+    pingSending = true;
+    const ok = await store.pingPeer(parley.id, pingChannel, preset.id, preset.text);
+    pingSending = false;
+    pingJustSent = ok;
+    if (ok) {
+      setTimeout(() => (pingJustSent = false), 2200);
+    }
   }
 </script>
 
@@ -230,10 +270,33 @@
             <div class="rail-sec ping-box">
               <div class="rail-kv">
                 <span class="rail-label">Ping @{parley.peer}</span>
-                <div class="mini-seg">
-                  <button class:on={pingChannel === "Discord"} onclick={() => (pingChannel = "Discord")}>Discord</button>
-                  <button class:on={pingChannel === "Telegram"} onclick={() => (pingChannel = "Telegram")}>Telegram</button>
-                </div>
+                {#if isRememberedSelection}
+                  <span class="badge seal">Last used</span>
+                {:else if pingChannel === "discord"}
+                  <span class="badge">Default</span>
+                {/if}
+              </div>
+
+              <div class="channel-grid" role="radiogroup" aria-label={`Nudge channel for @${parley.peer}`}>
+                {#each PING_CHANNELS as ch (ch.id)}
+                  {@const enabled = configuredChannels.includes(ch.id)}
+                  {@const active = pingChannel === ch.id && enabled}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    class="ch-chip"
+                    class:on={active}
+                    disabled={!enabled || pingSending}
+                    title={enabled ? ch.label : `${ch.label} not configured for @${parley.peer}`}
+                    onclick={() => {
+                      pingChannel = ch.id;
+                      pingJustSent = false;
+                    }}
+                  >
+                    <span>{ch.label}</span>
+                  </button>
+                {/each}
               </div>
 
               <div class="preset-list">
@@ -242,6 +305,7 @@
                     type="button"
                     class="preset-opt"
                     class:on={pingPresetId === preset.id}
+                    disabled={!pingChannel || pingSending}
                     onclick={() => (pingPresetId = preset.id)}
                   >
                     <span class="radio-dot"></span>
@@ -250,8 +314,22 @@
                 {/each}
               </div>
 
-              <button class="btn sm seal" style="width:100%" disabled={pingJustSent} onclick={sendPing}>
-                {pingJustSent ? `Pinged via ${pingChannel}` : `Send ${pingChannel} ping`}
+              <button
+                type="button"
+                class="btn sm seal"
+                style="width:100%"
+                disabled={!pingChannel || pingSending || pingJustSent}
+                onclick={sendPing}
+              >
+                {#if !pingChannel}
+                  No channels configured
+                {:else if pingSending}
+                  Sending…
+                {:else if pingJustSent}
+                  Sent via {selectedChannelLabel}
+                {:else}
+                  Send via {selectedChannelLabel}
+                {/if}
               </button>
             </div>
           {/if}
@@ -390,24 +468,38 @@
     border: 1px solid var(--crease);
     gap: 10px;
   }
-  .mini-seg {
+  .channel-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .ch-chip {
     display: inline-flex;
-    padding: 2px;
+    align-items: center;
+    height: 26px;
+    padding: 0 9px;
     border-radius: 6px;
+    border: 1px solid var(--crease-2);
     background: var(--well);
-    border: 1px solid var(--crease);
+    color: var(--silver);
+    font: 500 11.5px/1 var(--mono);
+    transition: border-color 0.14s var(--ease), color 0.14s var(--ease), background 0.14s var(--ease);
   }
-  .mini-seg button {
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 4px;
-    font: 500 11px/1 var(--mono);
-    color: var(--ash);
-    transition: background 0.14s var(--ease), color 0.14s var(--ease);
-  }
-  .mini-seg button.on {
-    background: var(--slate-3);
+  .ch-chip:hover:not(:disabled) {
+    border-color: var(--crease-3);
     color: var(--paper);
+  }
+  .ch-chip.on {
+    border-color: var(--seal-line);
+    background: var(--seal-dim);
+    color: var(--seal-bright);
+  }
+  .ch-chip:disabled {
+    opacity: 0.34;
+    border-style: dashed;
+    border-color: var(--crease);
+    color: var(--smoke);
+    cursor: not-allowed;
   }
   .preset-list {
     display: flex;

@@ -5,6 +5,7 @@
   import TopBar from "./components/TopBar.svelte";
   import KanbanBoard from "./components/KanbanBoard.svelte";
   import ParleyDrawer from "./components/ParleyDrawer.svelte";
+  import GroupsView from "./components/GroupsView.svelte";
   import ThreadsView from "./components/ThreadsView.svelte";
   import PeerThreadsView from "./components/PeerThreadsView.svelte";
   import SharingView from "./components/SharingView.svelte";
@@ -44,6 +45,8 @@
       <div class="board-enter" in:scale={{ start: 0.965, duration: 300, easing: cubicOut }}>
         <KanbanBoard />
       </div>
+    {:else if store.screen === "groups"}
+      <GroupsView />
     {:else if store.screen === "threads"}
       <ThreadsView />
     {:else if store.screen === "peer-threads"}
