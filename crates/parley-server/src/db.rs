@@ -2924,3 +2924,26 @@ impl Db {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_is_idempotent_on_reopened_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("parley.db");
+
+        {
+            let db = Db::open(&db_path).unwrap();
+            let user = db.create_user("alice", true).unwrap();
+            assert_eq!(user.username, "alice");
+            db.migrate().unwrap();
+        }
+
+        let reopened = Db::open(&db_path).unwrap();
+        reopened.migrate().unwrap();
+        let found = reopened.get_user_by_username("alice").unwrap();
+        assert_eq!(found.map(|u| u.username).as_deref(), Some("alice"));
+    }
+}

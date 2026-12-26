@@ -81,7 +81,7 @@
     </a>
 
     <nav class="nav" bind:this={navEl}>
-      {#each navItems as item}
+      {#each navItems as item (item.key)}
         <a
           href={`#${item.screen}`}
           data-nav={item.key}
@@ -202,7 +202,7 @@
 </header>
 
 <nav class="tabbar">
-  {#each navItems.slice(0, 5) as item}
+  {#each navItems.slice(0, 5) as item (item.key)}
     <a
       href={`#${item.screen}`}
       class:on={navKey === item.key}
