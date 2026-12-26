@@ -29,6 +29,8 @@ services:
     networks:
       - parley-internal
       - parley-egress
+    labels:
+      - com.centurylinklabs.watchtower.scope=parley
     healthcheck:
       test: ["CMD", "/usr/local/bin/parley-server", "healthcheck"]
       interval: 30s
@@ -84,11 +86,14 @@ services:
       - WATCHTOWER_CLEANUP=true
       - WATCHTOWER_INCLUDE_RESTARTING=true
       - WATCHTOWER_POLL_INTERVAL=300
+      - WATCHTOWER_SCOPE=parley
     command: parley_app
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - parley-updates
+    labels:
+      - com.centurylinklabs.watchtower.scope=parley
     logging:
       driver: json-file
       options:
