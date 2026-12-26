@@ -959,6 +959,7 @@ class ParleyStore {
       this.syncMockPath();
       this.booted = true;
     } else if (typeof window !== "undefined") {
+      this.lastPingChannelByPeer = this.loadSavedPingChannels({});
       window.addEventListener("popstate", () => {
         void this.syncFromLocation();
       });
@@ -1919,18 +1920,30 @@ class ParleyStore {
     try {
       const raw = window.localStorage.getItem("parley:lastPingChannel");
       if (!raw) return { ...defaults };
-      const parsed = JSON.parse(raw) as Record<string, PingChannel>;
-      return { ...defaults, ...parsed };
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { ...defaults };
+      }
+      const valid = new Set<string>(PING_CHANNELS.map((c) => c.id));
+      const merged: Record<string, PingChannel> = { ...defaults };
+      for (const [peer, ch] of Object.entries(parsed)) {
+        if (typeof ch === "string" && valid.has(ch)) {
+          merged[peer] = ch as PingChannel;
+        }
+      }
+      return merged;
     } catch {
       return { ...defaults };
     }
   }
 
   private savePingChannel(peer: string, channel: PingChannel) {
-    this.lastPingChannelByPeer = { ...this.lastPingChannelByPeer, [peer]: channel };
+    const base = this.loadSavedPingChannels(this.lastPingChannelByPeer);
+    const next: Record<string, PingChannel> = { ...base, [peer]: channel };
+    this.lastPingChannelByPeer = next;
     if (typeof window !== "undefined") {
       try {
-        window.localStorage.setItem("parley:lastPingChannel", JSON.stringify(this.lastPingChannelByPeer));
+        window.localStorage.setItem("parley:lastPingChannel", JSON.stringify(next));
       } catch {
         // ignore storage quota errors
       }

@@ -29,6 +29,8 @@
   let pingSending = $state(false);
   let pingJustSent = $state(false);
   let lastParleyId = $state<string | null>(null);
+  let lastDraftId = $state<string | null>(null);
+  let lastServerDraftBody = $state("");
 
   const selectedChannelLabel = $derived(
     PING_CHANNELS.find((c) => c.id === pingChannel)?.label ?? ""
@@ -46,13 +48,27 @@
     const pid = parley?.id ?? null;
     if (pid !== lastParleyId) {
       lastParleyId = pid;
-      draftText = draft?.body ?? "";
       replyText = "";
       pingJustSent = false;
       pingSending = false;
       pingChannel = preferredPing.channel;
     } else if (!pingChannel || !configuredChannels.includes(pingChannel)) {
       pingChannel = preferredPing.channel;
+    }
+  });
+
+  $effect(() => {
+    const did = draft?.id ?? null;
+    const body = draft?.body ?? "";
+    if (did !== lastDraftId) {
+      lastDraftId = did;
+      lastServerDraftBody = body;
+      draftText = body;
+    } else if (body !== lastServerDraftBody) {
+      if (draftText === lastServerDraftBody) {
+        draftText = body;
+      }
+      lastServerDraftBody = body;
     }
   });
 
