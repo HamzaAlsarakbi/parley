@@ -100,21 +100,21 @@
       <div class="filters">
         <select class="filter-sel" class:active={store.filters.peer !== "all"} bind:value={store.filters.peer}>
           <option value="all">All peers</option>
-          {#each peers as x}
+          {#each peers as x (x)}
             <option value={x}>@{x}</option>
           {/each}
         </select>
 
         <select class="filter-sel" class:active={store.filters.project !== "all"} bind:value={store.filters.project}>
           <option value="all">All projects</option>
-          {#each projects as x}
+          {#each projects as x (x)}
             <option value={x}>{x}</option>
           {/each}
         </select>
 
         <select class="filter-sel" class:active={store.filters.thread !== "all"} bind:value={store.filters.thread}>
           <option value="all">All threads</option>
-          {#each threads as x}
+          {#each threads as x (x)}
             <option value={x}>{x}</option>
           {/each}
         </select>
@@ -252,7 +252,7 @@
                         <span class="badge live">Auto · No cap</span>
                       {:else if p.autonomyMode === "auto"}
                         <span class="pips" title={`Autonomous turns used: ${p.autoTurnsUsed} of ${p.maxTurns}`}>
-                          {#each Array(p.maxTurns) as _, idx}
+                          {#each Array(p.maxTurns) as _, idx (idx)}
                             <i
                               class="pip"
                               class:on={idx < p.autoTurnsUsed && p.autoTurnsUsed < p.maxTurns - 1}

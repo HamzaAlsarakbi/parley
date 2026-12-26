@@ -27,9 +27,9 @@
   }
 
   const peerSummaries = $derived.by<PeerSummary[]>(() => {
-    const map = new Map<string, PeerSummary>();
+    const byOwner: Record<string, PeerSummary> = Object.create(null);
     for (const dt of store.discoveredThreads) {
-      let entry = map.get(dt.owner);
+      let entry = byOwner[dt.owner];
       if (!entry) {
         entry = {
           owner: dt.owner,
@@ -37,11 +37,11 @@
           ownerInitial: dt.ownerInitial,
           count: 0
         };
-        map.set(dt.owner, entry);
+        byOwner[dt.owner] = entry;
       }
       entry.count += 1;
     }
-    return [...map.values()].sort((a, b) => a.owner.localeCompare(b.owner));
+    return Object.values(byOwner).sort((a, b) => a.owner.localeCompare(b.owner));
   });
 
   const activePeer = $derived(
@@ -57,10 +57,10 @@
         ? store.discoveredThreads
         : store.discoveredThreads.filter((dt) => dt.owner === activePeer);
 
-    const map = new Map<string, ProjectGroup>();
+    const byKey: Record<string, ProjectGroup> = Object.create(null);
     for (const dt of filtered) {
       const key = `${dt.owner}/${dt.project}`;
-      let grp = map.get(key);
+      let grp = byKey[key];
       if (!grp) {
         grp = {
           key,
@@ -70,12 +70,12 @@
           project: dt.project,
           threads: []
         };
-        map.set(key, grp);
+        byKey[key] = grp;
       }
       grp.threads.push(dt);
     }
 
-    const groups = [...map.values()].sort(
+    const groups = Object.values(byKey).sort(
       (a, b) => a.owner.localeCompare(b.owner) || a.project.localeCompare(b.project)
     );
     for (const g of groups) {

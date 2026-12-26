@@ -138,7 +138,7 @@
           <div class="panel-head"><h2>Reply handling for @{peer.username}</h2></div>
           <div class="panel-body auto-row">
             <div class="seg">
-              {#each autoModes as m}
+              {#each autoModes as m (m.value)}
                 <div class="seg-opt" class:on={peer.autonomy === m.value}>
                   <button
                     type="button"

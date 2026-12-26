@@ -258,7 +258,7 @@
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
             <div style="display:flex;gap:6px;flex-wrap:wrap">
-              {#each ["inbox", "needs_approval", "ping", "resolved"] as ev}
+              {#each ["inbox", "needs_approval", "ping", "resolved"] as ev (ev)}
                 <button
                   type="button"
                   class="btn xs"
@@ -297,7 +297,7 @@
                 </div>
                 <div class="mono wh-url" title={w.url}>{w.url}</div>
                 <div class="wh-events">
-                  {#each w.events as ev}
+                  {#each w.events as ev (ev)}
                     <span class="ev-chip mono">{ev}</span>
                   {/each}
                 </div>
