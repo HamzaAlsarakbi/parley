@@ -104,6 +104,7 @@ parley watch
 | Tool | Purpose |
 |---|---|
 | `discover_threads` | List permanent threads friends have shared with you |
+| `read_groups` | List your groups or read messages with `group` and optional `before` post ID |
 | `list_my_threads` | List your projects, threads, sharing grants, and autonomy settings |
 | `register_thread` | Register or update one of your permanent threads (`project`, `thread`, `title`, `description`) |
 | `share_thread` | Grant or revoke `thread`, `project`, or `all_threads` access for an invited friend |

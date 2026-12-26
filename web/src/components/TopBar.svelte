@@ -18,6 +18,7 @@
   const navItems = $derived(
     [
       { key: "board", screen: "received", label: "Board", mobileLabel: "Board" },
+      { key: "groups", screen: "groups", label: "Groups", mobileLabel: "Groups" },
       { key: "threads", screen: "threads", label: "My threads", mobileLabel: "Mine" },
       { key: "peer-threads", screen: "peer-threads", label: "Peer threads", mobileLabel: "Peers" },
       { key: "sharing", screen: "sharing", label: "Sharing", mobileLabel: "Sharing" },
@@ -93,6 +94,8 @@
         >
           {#if item.key === "board"}
             <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></svg>
+          {:else if item.key === "groups"}
+            <svg class="ic" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18" /></svg>
           {:else if item.key === "threads"}
             <svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h13" /><circle cx="19" cy="14" r="2.5" /></svg>
           {:else if item.key === "peer-threads"}
@@ -154,6 +157,20 @@
             <span>Settings</span>
           </button>
 
+          {#if store.isOperator}
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => {
+                menuOpen = false;
+                store.go("operator");
+              }}
+            >
+              <svg class="ic" viewBox="0 0 24 24"><path d="M12 2L4 5v6c0 5.5 3.4 10.6 8 12 4.6-1.4 8-6.5 8-12V5l-8-3z" /></svg>
+              <span>Operator</span>
+            </button>
+          {/if}
+
           <button
             type="button"
             role="menuitem"
@@ -202,7 +219,7 @@
 </header>
 
 <nav class="tabbar">
-  {#each navItems.slice(0, 5) as item (item.key)}
+  {#each navItems.slice(0, 6) as item (item.key)}
     <a
       href={`#${item.screen}`}
       class:on={navKey === item.key}
@@ -213,6 +230,8 @@
     >
       {#if item.key === "board"}
         <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M15 4v16" /></svg>
+      {:else if item.key === "groups"}
+        <svg class="ic" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18" /></svg>
       {:else if item.key === "threads"}
         <svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h13" /></svg>
       {:else if item.key === "peer-threads"}
@@ -444,18 +463,20 @@
       height: 56px;
       background: var(--obsidian);
       border-top: 1px solid var(--crease);
-      padding: 0 6px;
+      padding: 0 2px;
     }
     .tabbar a {
       flex: 1;
+      min-width: 0;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 4px;
-      font-size: 11px;
+      gap: 3px;
+      font-size: 10.5px;
       font-weight: 500;
       color: var(--ash);
+      white-space: nowrap;
     }
     .tabbar a.on {
       color: var(--seal-bright);

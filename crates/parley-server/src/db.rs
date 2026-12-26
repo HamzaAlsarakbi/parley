@@ -405,6 +405,7 @@ impl Db {
                  PRAGMA foreign_keys = ON;",
             )?;
         }
+        conn.execute_batch(include_str!("groups.sql"))?;
         Ok(())
     }
 
@@ -2145,7 +2146,11 @@ impl Db {
             updated_at: parse_dt(&updated_s),
         };
 
-        Ok(Some(ParleyDetail { summary, messages }))
+        Ok(Some(ParleyDetail {
+            summary,
+            messages,
+            peer_ping_channels: Vec::new(),
+        }))
     }
 
     pub fn list_parleys(

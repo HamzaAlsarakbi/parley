@@ -123,6 +123,7 @@ pub async fn logout(
     if let Some(raw) = auth.raw_session {
         state.db.delete_session(&raw)?;
     }
+    state.events.publish_auth_revoked(&auth.user.id);
     Ok(with_cookie(
         StatusCode::OK,
         state.clear_session_cookie(),
@@ -543,6 +544,7 @@ pub async fn revoke_device(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     if state.db.revoke_device(&auth.user.id, &id)? {
+        state.events.publish_auth_revoked(&auth.user.id);
         Ok(Json(json!({ "ok": true })))
     } else {
         Err(ApiError::NotFound("Device token not found".into()))
@@ -1127,7 +1129,17 @@ pub async fn get_parley(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     match state.db.get_parley_detail(&auth.user.id, &id)? {
-        Some(detail) => Ok(Json(serde_json::to_value(detail).unwrap_or_default())),
+        Some(mut detail) => {
+            if let Ok(Some(peer_user)) = state.db.get_user_by_username(&detail.summary.peer) {
+                detail.peer_ping_channels = crate::nudges::configured_ping_channels(
+                    &state.db,
+                    &state.config,
+                    &peer_user.id,
+                )
+                .unwrap_or_default();
+            }
+            Ok(Json(serde_json::to_value(detail).unwrap_or_default()))
+        }
         None => Err(ApiError::NotFound("Parley not found".into())),
     }
 }
@@ -1332,6 +1344,21 @@ pub async fn ping_peer(
         .get_user_by_username(&detail.summary.peer)?
         .ok_or_else(|| ApiError::NotFound("Peer user not found".into()))?;
 
+    let (requester, target): (String, String) = state.db.lock().query_row(
+        "SELECT requester_user_id, target_thread_id FROM parleys WHERE id = ?1",
+        [&id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !matches!(
+        detail.summary.phase,
+        parley_core::ParleyPhase::Open | parley_core::ParleyPhase::Working
+    ) || !state.db.has_thread_access(&requester, &target)?
+    {
+        return Err(ApiError::Forbidden(
+            "Pings require an active Parley and current sharing grant".into(),
+        ));
+    }
+
     let hooks = state.db.list_webhooks(&peer_user.id)?;
     let matching: Vec<_> = hooks
         .into_iter()
@@ -1339,6 +1366,7 @@ pub async fn ping_peer(
             let host_matches = match req.channel {
                 PingChannel::Discord => is_discord_webhook_url(&h.url),
                 PingChannel::Telegram => is_telegram_webhook_url(&h.url),
+                _ => false,
             };
             let event_matches = h.events.is_empty() || h.events.iter().any(|e| e == "ping");
             host_matches && event_matches
@@ -1354,7 +1382,21 @@ pub async fn ping_peer(
         &detail.summary.thread_address,
         preset.text,
     );
-    let mut delivered = 0usize;
+    let mut delivered = if matches!(req.channel, PingChannel::Discord | PingChannel::Telegram) {
+        0
+    } else {
+        usize::from(
+            crate::nudges::send(
+                &state.db,
+                &state.config,
+                &peer_user.id,
+                req.channel,
+                &notification,
+            )
+            .await
+            .map_err(|_| ApiError::unprocessable("ping_failed", "Nudge delivery failed"))?,
+        )
+    };
     for hook in matching {
         let allowlist = state.config.webhook_allowlist.clone();
         let res = send_metadata_webhook(&hook.url, &allowlist, &notification).await;
@@ -1454,28 +1496,43 @@ pub async fn dashboard_events(
     auth: AuthUser,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = state.events.subscribe();
+    let uid = auth.user.id.clone();
 
-    let s = futures::stream::unfold((rx, auth.user.id), |(mut rx, uid)| async move {
-        loop {
-            match rx.recv().await {
-                Ok(BusEvent::Dashboard {
-                    user_id,
-                    event_name,
-                    payload,
-                }) if user_id == uid => {
-                    let ev = Event::default().event(event_name).data(payload.to_string());
-                    return Some((Ok::<Event, Infallible>(ev), (rx, uid)));
+    let s = futures::stream::unfold(
+        (rx, uid, state, auth),
+        |(mut rx, uid, state, auth)| async move {
+            loop {
+                match rx.recv().await {
+                    Ok(BusEvent::AuthRevoked { user_id }) if user_id == uid => {
+                        if !auth.still_valid(&state.db) {
+                            return None;
+                        }
+                    }
+                    Ok(BusEvent::Dashboard {
+                        user_id,
+                        event_name,
+                        payload,
+                    }) if user_id == uid => {
+                        if !auth.still_valid(&state.db) {
+                            return None;
+                        }
+                        let ev = Event::default().event(event_name).data(payload.to_string());
+                        return Some((Ok::<Event, Infallible>(ev), (rx, uid, state, auth)));
+                    }
+                    Ok(BusEvent::GrantRevoked { grantee_id }) if grantee_id == uid => {
+                        if !auth.still_valid(&state.db) {
+                            return None;
+                        }
+                        let ev = Event::default().event("grant.revoked").data("{}");
+                        return Some((Ok::<Event, Infallible>(ev), (rx, uid, state, auth)));
+                    }
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return None,
                 }
-                Ok(BusEvent::GrantRevoked { grantee_id }) if grantee_id == uid => {
-                    let ev = Event::default().event("grant.revoked").data("{}");
-                    return Some((Ok::<Event, Infallible>(ev), (rx, uid)));
-                }
-                Ok(_) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => return None,
             }
-        }
-    });
+        },
+    );
 
     Sse::new(s).keep_alive(
         KeepAlive::new()
@@ -1534,7 +1591,7 @@ pub async fn watch_stream(
     };
 
     let rx = state.events.subscribe();
-    let uid = auth.user.id;
+    let uid = auth.user.id.clone();
     let replay_iter = futures::stream::iter(replay.into_iter().map(|ev| {
         Ok::<Event, Infallible>(
             Event::default()
@@ -1545,11 +1602,36 @@ pub async fn watch_stream(
     }));
 
     let live = futures::stream::unfold(
-        (rx, uid, bound_set),
-        |(mut rx, uid, bound_set)| async move {
+        (rx, uid, bound_set, state, auth),
+        |(mut rx, uid, bound_set, state, auth)| async move {
             loop {
                 match rx.recv().await {
+                    Ok(BusEvent::AuthRevoked { user_id }) if user_id == uid => {
+                        if !auth.still_valid(&state.db) {
+                            return None;
+                        }
+                    }
+                    Ok(BusEvent::GroupMembershipRevoked { user_id }) if user_id == uid => {
+                        return None;
+                    }
+                    Ok(BusEvent::GroupPost { user_id, id }) if user_id == uid => {
+                        if !auth.still_valid(&state.db) {
+                            return None;
+                        }
+                        if let Ok(Some(dispatch)) = crate::groups::dispatch(&state.db, &uid, id)
+                            && (bound_set.is_empty()
+                                || bound_set.contains(&dispatch.thread_address))
+                        {
+                            let ev = Event::default()
+                                .event("group.dispatch")
+                                .data(serde_json::to_string(&dispatch).unwrap_or_default());
+                            return Some((Ok(ev), (rx, uid, bound_set, state, auth)));
+                        }
+                    }
                     Ok(BusEvent::WatchDispatch { user_id, dispatch }) if user_id == uid => {
+                        if !auth.still_valid(&state.db) {
+                            return None;
+                        }
                         if !bound_set.is_empty() && !bound_set.contains(&dispatch.thread_address) {
                             continue;
                         }
@@ -1557,7 +1639,10 @@ pub async fn watch_stream(
                             .id(dispatch.event_id.to_string())
                             .event("watch.dispatch")
                             .data(serde_json::to_string(&dispatch).unwrap_or_default());
-                        return Some((Ok::<Event, Infallible>(ev), (rx, uid, bound_set)));
+                        return Some((
+                            Ok::<Event, Infallible>(ev),
+                            (rx, uid, bound_set, state, auth),
+                        ));
                     }
                     Ok(BusEvent::GrantRevoked { grantee_id }) if grantee_id == uid => {
                         return None;
@@ -1757,10 +1842,12 @@ pub async fn search_index(
         .db
         .list_my_projects(&auth.user.id, &auth.user.username)?;
     let discovered = state.db.discover_threads(&auth.user.id, None, None, None)?;
+    let groups = crate::groups::search_groups(&state.db, &auth.user.id)?;
     Ok(Json(json!({
         "parleys": parleys,
         "projects": projects,
-        "discovered": discovered
+        "discovered": discovered,
+        "groups": groups
     })))
 }
 

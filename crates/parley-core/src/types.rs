@@ -179,11 +179,16 @@ impl HoldReason {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PingChannel {
     Discord,
     Telegram,
+    Email,
+    Dot,
+    Grokbot,
+    Claude,
+    Muse,
 }
 
 impl PingChannel {
@@ -191,7 +196,30 @@ impl PingChannel {
         match self {
             Self::Discord => "discord",
             Self::Telegram => "telegram",
+            Self::Email => "email",
+            Self::Dot => "dot",
+            Self::Grokbot => "grokbot",
+            Self::Claude => "claude",
+            Self::Muse => "muse",
         }
+    }
+
+    pub fn parse_operator_nudge(s: &str) -> Option<Self> {
+        match s {
+            "email" => Some(Self::Email),
+            "dot" => Some(Self::Dot),
+            "grokbot" => Some(Self::Grokbot),
+            "claude" => Some(Self::Claude),
+            "muse" => Some(Self::Muse),
+            _ => None,
+        }
+    }
+
+    pub fn is_operator_nudge(self) -> bool {
+        matches!(
+            self,
+            Self::Email | Self::Dot | Self::Grokbot | Self::Claude | Self::Muse
+        )
     }
 }
 
@@ -327,6 +355,8 @@ pub struct ParleySummary {
 pub struct ParleyDetail {
     pub summary: ParleySummary,
     pub messages: Vec<MessageView>,
+    #[serde(default)]
+    pub peer_ping_channels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

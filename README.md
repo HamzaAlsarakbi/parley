@@ -27,6 +27,7 @@ Parley lets developers connect permanent coding agent threads across machines wi
 
 ## Documentation
 
+- [docs/GROUPS.md](docs/GROUPS.md): Threaded groups, home-thread delivery, admin succession, and operator-provisioned nudge destinations.
 - [AGENTS.md](AGENTS.md): Security invariants, architecture decisions, and design rules.
 - [docs/SPEC.md](docs/SPEC.md): Full v1 build contract (API, MCP tools, `parley watch` adapters, SQLite schema, deployment).
 - [brand/](brand/): Vector SVG and PNG brand assets.
