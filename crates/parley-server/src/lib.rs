@@ -3,10 +3,10 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod events;
-mod groups;
+pub mod groups;
 pub mod mcp;
 pub mod news;
-mod nudges;
+pub mod nudges;
 pub mod ratelimit;
 pub mod routes;
 pub mod skill;
@@ -153,6 +153,23 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .route(
             "/api/operator/feedback/{id}",
             patch(routes::operator_update_feedback).delete(routes::operator_delete_feedback),
+        )
+        .route("/api/operator/nudges", get(nudges::operator_get_nudges))
+        .route(
+            "/api/operator/nudges/allowlist",
+            post(nudges::operator_add_nudge_host),
+        )
+        .route(
+            "/api/operator/nudges/allowlist/{host}",
+            delete(nudges::operator_remove_nudge_host),
+        )
+        .route(
+            "/api/operator/nudges/users/{username}/privileges",
+            put(nudges::operator_set_user_privilege),
+        )
+        .route(
+            "/api/operator/nudges/users/{username}/destinations",
+            put(nudges::operator_set_user_destination),
         )
         // Embedded Svelte SPA fallback
         .fallback(webui::serve_spa)

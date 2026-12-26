@@ -47,7 +47,7 @@ pub fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "read_groups",
-            "description": "List your groups or read up to 50 messages. Pass the returned before cursor to page back. Stop when absent.",
+            "description": "List your groups or read up to 50 messages from a group you belong to. Pass the returned before cursor to page back. Stop when absent.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

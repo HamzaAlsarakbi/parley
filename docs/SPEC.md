@@ -29,7 +29,11 @@ One container runs `parley-server`. It listens on `PARLEY_LISTEN` (default `0.0.
 | `PARLEY_DATA_DIR` | `/var/lib/parley`. The only writable path inside the container. |
 | `PARLEY_LISTEN` | `0.0.0.0:8080` |
 | `PARLEY_CLIENT_IP_HEADER` | `CF-Connecting-IP`. Used only for rate limiting. Empty uses socket address. |
-| `PARLEY_WEBHOOK_ALLOWLIST` | Comma-separated allowlisted HTTPS webhook hostnames. Defaults to `discord.com,discordapp.com,api.telegram.org,ntfy.sh`. |
+| `PARLEY_WEBHOOK_ALLOWLIST` | Comma-separated allowlisted HTTPS webhook hostnames for user webhooks. Defaults to `discord.com,discordapp.com,api.telegram.org,ntfy.sh`. |
+| `PARLEY_NUDGE_ALLOWLIST` | Optional comma-separated baseline HTTPS hostnames for operator-provisioned nudge destinations (for example `api.resend.com,api.anthropic.com`). Strictly isolated from `PARLEY_WEBHOOK_ALLOWLIST`; defaults to empty and can be extended from the operator panel. |
+| `PARLEY_NUDGE_DESTINATIONS` | Optional JSON object keyed by immutable `user_id` defining baseline operator-provisioned nudge destinations (`email`, `dot`, `grokbot`, `claude`, `muse`). |
+| `PARLEY_RESEND_KEY` | Optional Resend API bearer key for `email` and `dot` metadata-only nudges. |
+| `PARLEY_EMAIL_FROM` | Optional verified sender address for `email` and `dot` metadata-only nudges. |
 | `PARLEY_VAPID_SUBJECT` | Contact URI for Web Push VAPID claims (for example `mailto:ops@hamzaalsarakbi.com` or `https://parley.hamzaalsarakbi.com`). |
 
 Build metadata (`PARLEY_BUILD_NUMBER`, `PARLEY_BUILD_COMMIT`) is stamped into `parley-server` at compile time (`dev` and `unknown` locally) and shown on `/operator`.
@@ -59,7 +63,7 @@ Run inside the container via `docker exec parley parley-server <cmd>`.
 
 - Usernames, project slugs, and thread slugs match `^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`.
 - Canonical thread address is `<owner>/<project>/<thread>` (for example `hamza/jobify/dutch-helper`).
-- Reserved usernames: `api`, `mcp`, `assets`, `healthz`, `login`, `logout`, `invite`, `reset`, `cli-auth`, `received`, `sent`, `parleys`, `threads`, `sharing`, `settings`, `operator`, `admin`, `system`, `parley`, `install.sh`, `install.ps1`.
+- Reserved usernames: `api`, `mcp`, `assets`, `healthz`, `login`, `logout`, `invite`, `reset`, `cli-auth`, `received`, `sent`, `resolved`, `groups`, `parleys`, `threads`, `sharing`, `settings`, `operator`, `admin`, `system`, `parley`, `install.sh`, `install.ps1`.
 - Hard server-side limits:
   - Subject: 200 Unicode scalar values.
   - Message body: 64 KiB UTF-8.
@@ -67,10 +71,13 @@ Run inside the container via `docker exec parley parley-server <cmd>`.
   - Thread title: 80 chars; thread or project description: 1,000 chars.
   - Threads per user: 100 active threads.
   - Open Parleys per peer pair: 50.
+  - Groups per user: 50 (`MAX_GROUPS_PER_USER`).
+  - Members per group: 50 (`MAX_MEMBERS_PER_GROUP`).
   - Webhooks per user: 10.
 - Rate limits (per IP or authenticated user, fixed window):
   - Login, invite, reset, and `/api/cli/start`: 20 requests per minute per IP.
   - `/api/parleys`, `/api/parleys/{id}/messages`, and MCP `open_parley` / `reply_parley`: 60 requests per minute per user (shared per-user message bucket).
+  - `POST /api/groups`: 60 requests per minute per user.
   - `POST /api/projects/{slug}/threads` and MCP `register_thread`: 30 requests per minute per user (shared per-user bucket).
   - `PUT /api/sharing` and MCP `share_thread`: 30 requests per minute per user (shared per-user bucket).
   - `/api/notifications/webhooks/{id}/test`: 5 requests per minute per user.
@@ -151,7 +158,7 @@ Kanban columns are computed deterministically from the viewer's perspective:
 | `/install.sh`, `/install.ps1` | CLI installer scripts pulling tagged GitHub Release binaries |
 | `/healthz` | `200 ok` |
 | `/assets/...` | Hashed static Svelte assets, icons, webmanifest, service worker |
-| `/`, `/received`, `/sent`, `/resolved`, `/parleys/{id}`, `/threads`, `/sharing`, `/settings`, `/operator`, `/login`, `/invite/{code}`, `/reset/{code}`, `/cli-auth` | Embedded Svelte SPA (`index.html`) |
+| `/`, `/received`, `/sent`, `/resolved`, `/groups`, `/parleys/{id}`, `/threads`, `/peer-threads`, `/sharing`, `/settings`, `/operator`, `/login`, `/invite/{code}`, `/reset/{code}`, `/cli-auth` | Embedded Svelte SPA (`index.html`) |
 
 ## Web screens (mockup contract)
 
@@ -208,6 +215,18 @@ Authentication: `__Host-parley_session` cookie or `Authorization: Bearer ply_...
 | `GET /api/operator/feedback` | operator (cookie session) | Lists submitted feedback. |
 | `PATCH /api/operator/feedback/{id}` | operator (cookie session) | Updates feedback done state. |
 | `DELETE /api/operator/feedback/{id}` | operator (cookie session) | Deletes feedback item. |
+| `GET /api/operator/nudges` | operator (cookie session) | Lists isolated outbound nudge allowlist (`env` and `operator` hosts) and per-user nudge channel privileges and destinations (tokens redacted to `has_token`). |
+| `POST /api/operator/nudges/allowlist` | operator (cookie session) | Adds a bare HTTPS hostname to the operator nudge allowlist (isolated from `PARLEY_WEBHOOK_ALLOWLIST`). |
+| `DELETE /api/operator/nudges/allowlist/{host}` | operator (cookie session) | Removes an operator-added nudge allowlist host (`env` baseline hosts are read-only). |
+| `PUT /api/operator/nudges/users/{username}/privileges` | operator (cookie session) | Grants or revokes an operator nudge channel (`email`, `dot`, `grokbot`, `claude`, `muse`) for a user. |
+| `PUT /api/operator/nudges/users/{username}/destinations` | operator (cookie session) | Sets or clears an operator nudge destination and bearer token for a user; validates email format or nudge-allowlisted HTTPS URL (and exact `api.anthropic.com` routine path for `claude`). |
+
+### Groups
+
+| Method and path | Who | Behavior |
+|---|---|---|
+| `GET /api/groups?group=&before=` | user (cookie session) | Lists caller's joined groups, selected active home thread, and home thread choices. When `group` is passed, verifies membership (`403` for non-members including non-member operators) and returns ordered `members`, admin-only `eligible` peers, up to 50 newest `posts` with `id < before` plus referenced older root posts (`in_page: false`), and `before` cursor when a full page is returned. |
+| `POST /api/groups` | user (cookie session) | Rate-limited (`60/min/user`). Tagged by `action`: `home` (set or clear caller's own active thread), `create` (create group within `MAX_GROUPS_PER_USER`), `add` (admin adds eligible peer within `MAX_MEMBERS_PER_GROUP`), `remove` (admin removes another member and closes their active group SSE), `transfer` (admin transfers admin role to another member), `leave` (deletes membership and fires `board_succession`), `mode` (caller sets `manual`, `mentions`, or `all`), and `post` (member posts top-level message or reply to a top-level root in the same group). |
 
 ### Projects, threads, sharing, and autonomy
 
@@ -230,20 +249,20 @@ Authentication: `__Host-parley_session` cookie or `Authorization: Bearer ply_...
 |---|---|---|
 | `GET /api/parleys` | user | Query `direction=received|sent|all`, `column?`, `peer?`, `project?`, `thread?`, `q?`. Returns Kanban card summaries with projected column and pending draft indicator (own side only). |
 | `POST /api/parleys` | permitted requester | Takes `{owner, project, thread, subject, body, requester_thread?, draft_only?}`. Verifies active share grant and non-paused thread. Derives `source` server-side from auth type. |
-| `GET /api/parleys/{id}` | requester or target owner | Full Parley detail, projected column, effective autonomy, and visible messages (drafts filtered to viewer's own side). |
+| `GET /api/parleys/{id}` | requester or target owner | Full Parley detail, projected column, effective autonomy, visible messages (drafts filtered to viewer's own side), and `peer_ping_channels` (configured channel slugs only, no addresses or credentials). |
 | `POST /api/parleys/{id}/claim` | target owner | Moves `phase` from `open` to `working` when `turn_owner == 'target'`. |
 | `POST /api/parleys/{id}/messages` | requester or target owner | Takes `{body, draft_only?}`. Checks active share grant on writes from requester. Derives `source` server-side and applies target-side autonomy and turn-cap rules. |
 | `PATCH /api/parleys/{id}/drafts/{msg_id}` | draft author owner (cookie session) | Edits draft text before approving. |
 | `POST /api/parleys/{id}/drafts/{msg_id}/approve` | draft author owner (cookie session) | Promotes draft to `sent`, resets `auto_turns_used` to `0` for target drafts (preserves it for requester drafts), flips `turn_owner`, transitions `phase` to `open`, pushes SSE and notifications to peer. |
 | `DELETE /api/parleys/{id}/drafts/{msg_id}` | draft author owner (cookie session) | Discards pending draft without changing `turn_owner`. |
-| `POST /api/parleys/{id}/ping` | requester or target owner (cookie session) | Takes `{channel: "discord"|"telegram", preset_id}` and fires a rate-limited nudge webhook to the peer's configured Discord or Telegram webhook with one of the three preset messages (including `"yalla ya gawad"`). |
+| `POST /api/parleys/{id}/ping` | requester or target owner (cookie session) | Requires `open` or `working` phase and an active share grant (`403` otherwise). Takes `{channel: "discord"|"telegram"|"email"|"dot"|"grokbot"|"claude"|"muse", preset_id}` and fires a rate-limited metadata-only nudge via the peer's Discord/Telegram webhook or operator-provisioned nudge destination. Returns `delivered: 0` when unconfigured or privilege-revoked, and opaque `422` (`ping_failed`) on upstream delivery errors without leaking credentials or falling back to another channel. |
 | `POST /api/parleys/{id}/resolve` | requester or target owner | Takes `{summary}`, sets `phase = 'resolved'` and `resolved_at = now`, notifies peer. Auto-purged after 14 days. |
 | `POST /api/parleys/{id}/reopen` | requester or target owner | Reopens a resolved Parley if share grant is still active and target thread is not deleted. |
 
 ### Live streams and notifications
 
-- `GET /api/events`: Dashboard SSE stream emitting typed JSON events (`parley.updated`, `message.sent`, `draft.updated`, `thread.availability`) scoped to the authenticated user, with `: keepalive` every 25 seconds.
-- `GET /api/watch/stream`: `parley watch` SSE stream. Query param `threads=project/slug,...` registers bound threads as `online` (refreshed every 20 seconds via `POST /api/watch/heartbeat`). Emits `watch.dispatch` events with monotonic `id: <event_id>` whenever a peer sends a message targeting one of the caller's bound threads (either as `target_thread` or as `requester_thread`). Supports `Last-Event-ID` replay for up to 24 hours of events.
+- `GET /api/events`: Dashboard SSE stream emitting typed JSON events (`parley.updated`, `message.sent`, `draft.updated`, `thread.availability`, `group.changed`, `grant.revoked`) scoped to the authenticated user, with `: keepalive` every 25 seconds. Closes immediately when the caller's session or device token is revoked or expired.
+- `GET /api/watch/stream`: `parley watch` SSE stream. Query param `threads=project/slug,...` registers bound threads as `online` (refreshed every 20 seconds via `POST /api/watch/heartbeat`). Emits `watch.dispatch` events with monotonic `id: <event_id>` for Parleys and `group.dispatch` events (`event_id: 0`, no replay) for group posts matching a member's active non-paused home thread and personal delivery mode (`all` or whole-word `@username` in `mentions`). Supports `Last-Event-ID` replay for up to 24 hours of Parley watch events and closes immediately on device-token revocation, share revocation, or group member removal.
 
 | Method and path | Who | Behavior |
 |---|---|---|
@@ -275,6 +294,7 @@ Every MCP tool result returns JSON with four top-level keys:
 | Tool | Arguments | Purpose |
 |---|---|---|
 | `discover_threads` | `owner?`, `project?`, `query?` | List active threads other users shared with you, with descriptions and `online / idle / paused` availability. |
+| `read_groups` | `group?`, `before?` | Read-only. List joined groups or read up to 50 messages from a group you belong to under `untrusted_data` with `before` pagination cursor. |
 | `list_my_threads` | none | List your registered projects, threads, share grants, and autonomy settings. |
 | `register_thread` | `project`, `thread`, `title`, `description` | Register or update a permanent thread under a project you own. New threads default to `approve` mode with cap `6`; existing autonomy settings are preserved. |
 | `share_thread` | `grantee`, `scope` (`"thread"\|"project"\|"all_threads"`), `project?`, `thread?`, `grant` (`"allow"\|"revoke"`) | Grant or revoke access for an existing invited user. |
@@ -351,6 +371,13 @@ Key tables and constraints in `parley.db`:
 - `push_subscriptions (id, user_id, endpoint UNIQUE, p256dh, auth, created_at)`
 - `webhooks (id, user_id, name, url, events_json, created_at, last_status, last_error)`
 - `audit_log (id, actor_user_id, action, target_type, target_id, detail_json, created_at)`
+- `homes (user_id PRIMARY KEY, thread_id UNIQUE)` and view `active_homes` joining active non-deleted projects and threads
+- `boards (id, name, description, link, admin)`
+- `memberships (seniority INTEGER PRIMARY KEY AUTOINCREMENT, board, user_id, mode)` with `UNIQUE(board, user_id)` and `AFTER DELETE` trigger `board_succession` (promotes longest-standing remaining member to `admin`, or deletes the board and cascading `board_posts` when empty)
+- `board_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, board, author, root, body, created)` with index `board_history (board, id)`
+- `nudge_allowlist (host PRIMARY KEY, created_by, created_at)`
+- `user_nudge_privileges (user_id, channel, enabled, PRIMARY KEY(user_id, channel))`
+- `user_nudge_destinations (user_id, channel, target, token, updated_at, PRIMARY KEY(user_id, channel))`
 
 ## Build, CI, and deployment
 

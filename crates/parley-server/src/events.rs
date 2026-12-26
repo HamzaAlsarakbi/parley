@@ -9,6 +9,12 @@ pub enum BusEvent {
         user_id: String,
         id: i64,
     },
+    GroupMembershipRevoked {
+        user_id: String,
+    },
+    AuthRevoked {
+        user_id: String,
+    },
     Dashboard {
         user_id: String,
         event_name: String,
@@ -44,11 +50,24 @@ impl EventHub {
         Self { tx }
     }
 
+    pub fn subscribe(&self) -> broadcast::Receiver<BusEvent> {
+        self.tx.subscribe()
+    }
+
     pub fn publish_group(&self, user_id: String, id: i64) {
         let _ = self.tx.send(BusEvent::GroupPost { user_id, id });
     }
-    pub fn subscribe(&self) -> broadcast::Receiver<BusEvent> {
-        self.tx.subscribe()
+
+    pub fn publish_group_membership_revoked(&self, user_id: &str) {
+        let _ = self.tx.send(BusEvent::GroupMembershipRevoked {
+            user_id: user_id.to_string(),
+        });
+    }
+
+    pub fn publish_auth_revoked(&self, user_id: &str) {
+        let _ = self.tx.send(BusEvent::AuthRevoked {
+            user_id: user_id.to_string(),
+        });
     }
 
     pub fn publish_dashboard(&self, user_id: &str, event_name: &str, payload: serde_json::Value) {

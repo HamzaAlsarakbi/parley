@@ -1,8 +1,13 @@
+use crate::nudges::{
+    NudgeDestination, parse_nudge_destinations_json, validate_allowlist_host, validate_email,
+};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use p256::ecdsa::SigningKey;
 use p256::pkcs8::{EncodePrivateKey, LineEnding};
 use rand::RngCore;
+use std::collections::HashMap;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use url::Url;
@@ -14,7 +19,7 @@ pub const DEFAULT_WEBHOOK_ALLOWLIST: &[&str] = &[
     "ntfy.sh",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     pub public_url: Url,
     pub public_origin: String,
@@ -24,11 +29,33 @@ pub struct Config {
     pub listen: String,
     pub client_ip_header: Option<String>,
     pub webhook_allowlist: Vec<String>,
+    pub nudge_allowlist: Vec<String>,
+    pub nudge_destinations: HashMap<String, NudgeDestination>,
+    pub resend_api_key: Option<String>,
+    pub email_from: Option<String>,
     pub vapid_subject: String,
     pub vapid_public_key_b64: String,
     pub secret_key: [u8; 32],
     pub build_number: String,
     pub build_commit: String,
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("public_url", &self.public_url)
+            .field("public_origin", &self.public_origin)
+            .field("rp_id", &self.rp_id)
+            .field("is_localhost", &self.is_localhost)
+            .field("data_dir", &self.data_dir)
+            .field("listen", &self.listen)
+            .field("webhook_allowlist", &self.webhook_allowlist)
+            .field("nudge_allowlist", &self.nudge_allowlist)
+            .field("nudge_destinations_users", &self.nudge_destinations.len())
+            .field("resend_api_key_set", &self.resend_api_key.is_some())
+            .field("email_from_set", &self.email_from.is_some())
+            .finish()
+    }
 }
 
 impl Config {
@@ -54,17 +81,55 @@ impl Config {
                 .map(|s| s.to_string())
                 .collect(),
         };
+        let mut nudge_allowlist = Vec::new();
+        if let Ok(raw) = std::env::var("PARLEY_NUDGE_ALLOWLIST") {
+            for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let host = validate_allowlist_host(part)
+                    .context("invalid hostname in PARLEY_NUDGE_ALLOWLIST")?;
+                if !nudge_allowlist.contains(&host) {
+                    nudge_allowlist.push(host);
+                }
+            }
+        }
+        let nudge_destinations = match std::env::var("PARLEY_NUDGE_DESTINATIONS") {
+            Ok(raw) if !raw.trim().is_empty() => parse_nudge_destinations_json(&raw)
+                .map_err(|_| anyhow::anyhow!("invalid PARLEY_NUDGE_DESTINATIONS configuration"))?,
+            _ => HashMap::new(),
+        };
+        let resend_api_key = match std::env::var("PARLEY_RESEND_KEY") {
+            Ok(raw) if !raw.trim().is_empty() => {
+                let key = raw.trim().to_string();
+                if key.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    bail!("PARLEY_RESEND_KEY contains invalid whitespace or control characters");
+                }
+                Some(key)
+            }
+            _ => None,
+        };
+        let email_from = match std::env::var("PARLEY_EMAIL_FROM") {
+            Ok(raw) if !raw.trim().is_empty() => {
+                let addr = validate_email(&raw)
+                    .map_err(|_| anyhow::anyhow!("invalid PARLEY_EMAIL_FROM address"))?;
+                Some(addr)
+            }
+            _ => None,
+        };
         let vapid_subject =
             std::env::var("PARLEY_VAPID_SUBJECT").unwrap_or_else(|_| public_url_raw.clone());
 
-        Self::build(
+        let mut cfg = Self::build(
             &public_url_raw,
             data_dir,
             listen,
             client_ip_header,
             webhook_allowlist,
             vapid_subject,
-        )
+        )?;
+        cfg.nudge_allowlist = nudge_allowlist;
+        cfg.nudge_destinations = nudge_destinations;
+        cfg.resend_api_key = resend_api_key;
+        cfg.email_from = email_from;
+        Ok(cfg)
     }
 
     pub fn build(
@@ -105,6 +170,10 @@ impl Config {
             listen,
             client_ip_header,
             webhook_allowlist,
+            nudge_allowlist: Vec::new(),
+            nudge_destinations: HashMap::new(),
+            resend_api_key: None,
+            email_from: None,
             vapid_subject,
             vapid_public_key_b64,
             secret_key,
