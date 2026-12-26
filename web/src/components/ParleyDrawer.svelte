@@ -145,7 +145,7 @@
                   </div>
                 </div>
                 <div class="msg-body">
-                  {#each formatInlineCode(m.body) as seg}
+                  {#each formatInlineCode(m.body) as seg, idx (idx)}
                     {#if seg.kind === "code"}<code>{seg.value}</code>{:else}{seg.value}{/if}
                   {/each}
                 </div>
@@ -211,7 +211,7 @@
               {:else}
                 <span style="display:flex;align-items:center;gap:8px">
                   <span class="pips">
-                    {#each Array(parley.maxTurns) as _, idx}
+                    {#each Array(parley.maxTurns) as _, idx (idx)}
                       <i
                         class="pip"
                         class:on={idx < parley.autoTurnsUsed && parley.autoTurnsUsed < parley.maxTurns - 1}

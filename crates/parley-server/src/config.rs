@@ -154,15 +154,14 @@ fn load_or_create_vapid_key(path: &Path) -> Result<String> {
     } else {
         let mut bytes = [0u8; 32];
         rand::rng().fill_bytes(&mut bytes);
-        let key = SigningKey::from_bytes((&bytes).into())
-            .context("generating P-256 VAPID signing key")?;
+        let key = SigningKey::from_slice(&bytes).context("generating P-256 VAPID signing key")?;
         let pem = key
             .to_pkcs8_pem(LineEnding::LF)
             .context("encoding vapid.key PEM")?;
         write_private_file(path, pem.as_bytes())?;
         key
     };
-    let pub_point = signing_key.verifying_key().to_encoded_point(false);
+    let pub_point = signing_key.verifying_key().to_sec1_point(false);
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pub_point.as_bytes()))
 }
 
@@ -218,5 +217,63 @@ mod tests {
         )
         .unwrap();
         assert_eq!(prod.session_cookie_name(), "__Host-parley_session");
+    }
+
+    #[test]
+    fn vapid_key_persists_and_encodes_uncompressed_sec1_point() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = Config::build(
+            "http://localhost:8080",
+            tmp.path().to_path_buf(),
+            "127.0.0.1:0".into(),
+            None,
+            vec![],
+            "http://localhost:8080".into(),
+        )
+        .unwrap();
+
+        let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&first.vapid_public_key_b64)
+            .unwrap();
+        assert_eq!(decoded.len(), 65);
+        assert_eq!(decoded[0], 0x04);
+
+        let second = Config::build(
+            "http://localhost:8080",
+            tmp.path().to_path_buf(),
+            "127.0.0.1:0".into(),
+            None,
+            vec![],
+            "http://localhost:8080".into(),
+        )
+        .unwrap();
+        assert_eq!(first.vapid_public_key_b64, second.vapid_public_key_b64);
+    }
+
+    #[test]
+    fn vapid_key_loads_existing_pkcs8_pem_fixture() {
+        // Deterministic non-secret P-256 key (scalar 0x11 * 32) encoded by p256 0.13.
+        const FIXTURE_PEM: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgERERERERERERERER
+ERERERERERERERERERERERERERGhRANCAAQCF+YX8LZEOSgnj5aZnmmiOk8sFSvf
+bWzfZuW4AoLU7RlKfevLl3EtLdo8qFqodlpW9F/HWFmWUvKJfGUwbleU
+-----END PRIVATE KEY-----
+";
+        const EXPECTED_PUB_B64: &str = "BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q";
+
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("vapid.key"), FIXTURE_PEM).unwrap();
+
+        let cfg = Config::build(
+            "http://localhost:8080",
+            tmp.path().to_path_buf(),
+            "127.0.0.1:0".into(),
+            None,
+            vec![],
+            "http://localhost:8080".into(),
+        )
+        .unwrap();
+        assert_eq!(cfg.vapid_public_key_b64, EXPECTED_PUB_B64);
     }
 }

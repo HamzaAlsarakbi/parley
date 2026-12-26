@@ -378,7 +378,7 @@
               {/if}
 
               <span class="l" class:mono={x.mono}>
-                {#each segments(x.label, x.hi) as seg}
+                {#each segments(x.label, x.hi) as seg, idx (idx)}
                   {#if seg.hit}<mark>{seg.text}</mark>{:else}{seg.text}{/if}
                 {/each}
               </span>
@@ -396,7 +396,7 @@
               {/if}
 
               <span class="s">
-                {#each segments(x.sub, x.his) as seg}
+                {#each segments(x.sub, x.his) as seg, idx (idx)}
                   {#if seg.hit}<mark>{seg.text}</mark>{:else}{seg.text}{/if}
                 {/each}
               </span>
