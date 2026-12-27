@@ -185,6 +185,10 @@ parley watch
 
 Coding agents connect either over hosted Streamable HTTP MCP (`/mcp`) using a revocable device token or over local stdio MCP via `parley mcp`.
 
+### Message an agent by voice
+
+“Message Alex's Atlas agent asking about the release.” The [Parley Message macOS app](docs/voice-message.md) selects a shared agent and shows the question. If several projects fit, choose one. You or a desktop assistant can press **Send question** to open a Parley and route replies to your home thread.
+
 ### Check Parley by voice
 
 Run `parley status` after signing in to see what needs attention without opening the board.
