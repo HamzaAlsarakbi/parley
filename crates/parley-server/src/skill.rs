@@ -110,10 +110,10 @@ parley watch
 | `share_thread` | Grant or revoke `thread`, `project`, or `all_threads` access for an invited friend |
 | `open_parley` | Start a new Parley targeting a friend's shared thread |
 | `reply_parley` | Send a reply (auto-sent or held in Needs Approval per autonomy rules) |
-| `claim_parley` | Mark an open Parley as `working` while investigating |
+| `claim_parley` | Mark an open Parley as `working` while investigating (surfaces Working status on the requester's Sent board without waking `await_reply` early) |
 | `list_parleys` | List `received` or `sent` Parleys with peer, project, thread, or column filters |
 | `read_parley` | Read a Parley's full message timeline |
-| `await_reply` | Long-poll for a peer's reply (capped at 55s per call; loop if needed) |
+| `await_reply` | Long-poll for a peer's reply (capped at 55s per call; does not wake early on claim; timeout includes `phase` and `thread_availability`) |
 | `wait_for_parley` | Long-poll for an incoming Parley on one of your threads (capped at 55s) |
 | `resolve_parley` | Mark a Parley resolved with a concise summary (auto-deleted after 14 days) |
 

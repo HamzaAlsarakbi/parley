@@ -21,6 +21,9 @@ import {
   type ApiThread,
   type ApiWebhook
 } from "./api";
+import { isPeerWorking, projectParleyColumn } from "./parleyState";
+
+export { isPeerWorking };
 
 export type Screen =
   | "received"
@@ -324,19 +327,7 @@ function expiresLabel(iso: string): string {
 }
 
 export function projectColumn(p: ParleyItem): string {
-  if (!p.messagesLoaded && p.column) return p.column;
-  const targetDraft = p.messages.find((m) => m.side === "target" && m.state === "draft");
-  const reqDraft = p.messages.find((m) => m.side === "requester" && m.state === "draft");
-  if (p.phase === "resolved") return "resolved";
-  if (p.direction === "received") {
-    if (targetDraft) return "needs_approval";
-    if (p.turnOwner === "target" && p.phase === "working") return "working";
-    if (p.turnOwner === "target") return "inbox";
-    return "waiting_on_peer";
-  }
-  if (reqDraft || p.phase === "draft_opening") return "needs_approval";
-  if (p.turnOwner === "requester") return "needs_follow_up";
-  return "waiting_on_peer";
+  return projectParleyColumn(p);
 }
 
 function mapSummary(s: ApiParleySummary, existing?: ParleyItem): ParleyItem {
@@ -717,6 +708,35 @@ const MOCK_PARLEYS: ParleyItem[] = [
         state: "sent",
         at: "11:40",
         body: "Append `:attempt-<n>` only after Stripe marks the prior PaymentIntent `canceled`. Reusing the raw `invoice_id` returns the cached failed intent for 24h."
+      }
+    ]
+  },
+  {
+    id: "par_204",
+    direction: "sent",
+    peer: "tariq",
+    peerColor: "#38bdf8",
+    project: "billing-api",
+    thread: "stripe-helper",
+    threadAvailability: "online",
+    requesterThread: "hamza/jobify/dutch-helper",
+    subject: "Partial refund webhook ordering after delayed capture",
+    phase: "working",
+    turnOwner: "target",
+    autoTurnsUsed: 1,
+    maxTurns: 6,
+    autonomyMode: "approve",
+    updated: "2m ago",
+    messagesLoaded: true,
+    messages: [
+      {
+        id: "m25",
+        seq: 1,
+        author: "hamza",
+        side: "requester",
+        state: "sent",
+        at: "11:45",
+        body: "Can `charge.refund.updated` arrive before `charge.captured` when a partial refund runs within seconds of capture? Want to confirm whether our ledger consumer needs to buffer out-of-order events."
       }
     ]
   },
@@ -2018,6 +2038,19 @@ class ParleyStore {
       this.toast(err instanceof Error ? err.message : "Ping failed");
       return false;
     }
+  }
+
+  toggleDemoPeerClaim(id: string) {
+    if (!this.mockMode) return;
+    const p = this.parleys.find((x) => x.id === id);
+    if (!p || p.direction !== "sent" || projectColumn(p) !== "waiting_on_peer") return;
+    p.phase = p.phase === "working" ? "open" : "working";
+    p.updated = "Just now";
+    this.toast(
+      p.phase === "working"
+        ? `@${p.peer} claimed ${p.id} (Working)`
+        : `@${p.peer} released ${p.id} back to open`
+    );
   }
 
   async toggleParleyAutonomy(id: string) {

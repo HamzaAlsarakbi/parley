@@ -22,6 +22,17 @@ pub struct Db {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimOutcome {
+    Claimed {
+        requester_user_id: String,
+        target_thread_id: String,
+    },
+    NotInInbox,
+    Forbidden,
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParleyWebhookMeta {
     pub parley_id: String,
     pub peer: String,
@@ -2252,17 +2263,106 @@ impl Db {
         Ok(counts)
     }
 
-    pub fn claim_parley(&self, actor_id: &str, parley_id: &str) -> Result<bool> {
+    pub fn get_parley_access_context(
+        &self,
+        viewer_id: &str,
+        parley_id: &str,
+    ) -> Result<Option<(Side, String)>> {
         let conn = self.lock();
+        let row: Option<(String, String, String, String)> = conn
+            .query_row(
+                "SELECT pr.requester_user_id, p.owner_id, pr.target_thread_id, pr.phase
+                 FROM parleys pr
+                 JOIN threads t ON t.id = pr.target_thread_id
+                 JOIN projects p ON p.id = t.project_id
+                 WHERE pr.id = ?1",
+                params![parley_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((req_uid, owner_id, target_tid, phase_s)) = row else {
+            return Ok(None);
+        };
+        let viewer_side = if viewer_id == owner_id {
+            Side::Target
+        } else if viewer_id == req_uid {
+            Side::Requester
+        } else {
+            return Ok(None);
+        };
+        if viewer_side == Side::Target && phase_s == "draft_opening" {
+            return Ok(None);
+        }
+        Ok(Some((viewer_side, target_tid)))
+    }
+
+    pub fn claim_parley(&self, actor_id: &str, parley_id: &str) -> Result<ClaimOutcome> {
+        let conn = self.lock();
+        let row: Option<(String, String, String, String, bool, bool)> = conn
+            .query_row(
+                "SELECT pr.requester_user_id, pr.target_thread_id, p.owner_id, pr.phase,
+                        (t.deleted_at IS NOT NULL), (p.deleted_at IS NOT NULL)
+                 FROM parleys pr
+                 JOIN threads t ON t.id = pr.target_thread_id
+                 JOIN projects p ON p.id = t.project_id
+                 WHERE pr.id = ?1",
+                params![parley_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get::<_, i32>(4)? != 0,
+                        r.get::<_, i32>(5)? != 0,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            requester_user_id,
+            target_thread_id,
+            owner_id,
+            phase_s,
+            thread_deleted,
+            project_deleted,
+        )) = row
+        else {
+            return Ok(ClaimOutcome::NotFound);
+        };
+        if actor_id != owner_id {
+            if actor_id == requester_user_id {
+                return Ok(ClaimOutcome::Forbidden);
+            }
+            return Ok(ClaimOutcome::NotFound);
+        }
+        if phase_s == "draft_opening" && actor_id != requester_user_id {
+            return Ok(ClaimOutcome::NotFound);
+        }
+        if thread_deleted || project_deleted {
+            return Ok(ClaimOutcome::NotInInbox);
+        }
         let n = conn.execute(
             "UPDATE parleys SET phase = 'working', updated_at = ?1
-             WHERE id = ?2 AND phase = 'open' AND turn_owner = 'target'
-               AND target_thread_id IN (
-                   SELECT t.id FROM threads t JOIN projects p ON p.id = t.project_id WHERE p.owner_id = ?3
+             WHERE id = ?2
+               AND phase = 'open'
+               AND turn_owner = 'target'
+               AND NOT EXISTS (
+                   SELECT 1 FROM messages m
+                   WHERE m.parley_id = parleys.id
+                     AND m.side = 'target'
+                     AND m.state = 'draft'
                )",
-            params![fmt_dt(Utc::now()), parley_id, actor_id],
+            params![fmt_dt(Utc::now()), parley_id],
         )?;
-        Ok(n > 0)
+        if n > 0 {
+            Ok(ClaimOutcome::Claimed {
+                requester_user_id,
+                target_thread_id,
+            })
+        } else {
+            Ok(ClaimOutcome::NotInInbox)
+        }
     }
 
     pub fn get_parley_webhook_meta(

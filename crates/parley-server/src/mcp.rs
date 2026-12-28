@@ -131,7 +131,7 @@ pub fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "claim_parley",
-            "description": "Claim an incoming Parley and move it to Working before investigating.",
+            "description": "Claim an incoming Parley and move it to Working before investigating. Updates the requester's Sent board without waking await_reply early.",
             "inputSchema": {
                 "type": "object",
                 "required": ["parley_id"],
@@ -153,7 +153,7 @@ pub fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "await_reply",
-            "description": "Long-poll until a new sent message arrives after after_seq or the Parley resolves (max 55s).",
+            "description": "Long-poll until a new sent message arrives after after_seq or the Parley resolves (max 55s). Does not wake early on claim_parley; on timeout returns phase and thread_availability inside untrusted_data.",
             "inputSchema": {
                 "type": "object",
                 "required": ["parley_id", "after_seq"],
@@ -666,21 +666,32 @@ async fn execute_tool(
                 return McpResponse::error("Missing 'parley_id'");
             };
             match state.db.claim_parley(&auth.user.id, pid) {
-                Ok(true) => {
-                    state.events.publish_dashboard(
+                Ok(crate::db::ClaimOutcome::Claimed {
+                    requester_user_id,
+                    target_thread_id,
+                }) => {
+                    crate::routes::publish_claim_events(
+                        state,
                         &auth.user.id,
-                        "parley.updated",
-                        json!({ "parley_id": pid }),
+                        pid,
+                        &requester_user_id,
+                        &target_thread_id,
                     );
                     McpResponse::ok(
                         format!("Claimed Parley {pid} (moved to Working)."),
                         json!({ "parley_id": pid }),
                     )
                 }
-                Ok(false) => McpResponse::ok(
+                Ok(crate::db::ClaimOutcome::NotInInbox) => McpResponse::ok(
                     format!("Parley {pid} was already claimed or not in Inbox."),
                     json!({ "parley_id": pid }),
                 ),
+                Ok(crate::db::ClaimOutcome::Forbidden) => {
+                    McpResponse::error("Only the target thread owner can claim this Parley")
+                }
+                Ok(crate::db::ClaimOutcome::NotFound) => {
+                    McpResponse::error("Parley not found or access denied")
+                }
                 Err(e) => McpResponse::error(e.to_string()),
             }
         }
@@ -779,14 +790,38 @@ async fn execute_tool(
                 .unwrap_or(DEFAULT_LONG_POLL_SECS)
                 .clamp(1, MAX_LONG_POLL_SECS);
 
-            let check_now = || -> Result<Option<McpResponse>, String> {
+            enum AwaitCheck {
+                Ready(McpResponse),
+                Pending {
+                    phase: ParleyPhase,
+                    turn_owner: Side,
+                    availability: parley_core::Availability,
+                },
+            }
+
+            let check_now = || -> Result<AwaitCheck, String> {
+                let Some((viewer_side, target_tid)) = state
+                    .db
+                    .get_parley_access_context(&auth.user.id, pid)
+                    .map_err(|e| e.to_string())?
+                else {
+                    return Err("Parley not found or access denied".to_string());
+                };
+                if viewer_side == Side::Requester
+                    && !state
+                        .db
+                        .has_thread_access(&auth.user.id, &target_tid)
+                        .map_err(|e| e.to_string())?
+                {
+                    return Err("Access to this thread was revoked".to_string());
+                }
                 let detail = state
                     .db
                     .get_parley_detail(&auth.user.id, pid)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| "Parley not found or access denied".to_string())?;
                 if detail.summary.phase == ParleyPhase::Resolved {
-                    return Ok(Some(McpResponse::ok(
+                    return Ok(AwaitCheck::Ready(McpResponse::ok(
                         format!("Parley {pid} is resolved."),
                         serde_json::to_value(detail).unwrap_or_default(),
                     )));
@@ -796,46 +831,80 @@ async fn execute_tool(
                     .iter()
                     .any(|m| m.seq > after_seq && m.state == parley_core::MessageState::Sent);
                 if newer {
-                    return Ok(Some(McpResponse::ok(
+                    return Ok(AwaitCheck::Ready(McpResponse::ok(
                         format!("New reply received on Parley {pid}."),
                         serde_json::to_value(detail).unwrap_or_default(),
                     )));
                 }
-                Ok(None)
+                Ok(AwaitCheck::Pending {
+                    phase: detail.summary.phase,
+                    turn_owner: detail.summary.turn_owner,
+                    availability: detail.summary.thread_availability,
+                })
             };
 
+            let mut rx = state.events.subscribe();
             match check_now() {
-                Ok(Some(resp)) => return resp,
+                Ok(AwaitCheck::Ready(resp)) => return resp,
                 Err(e) => return McpResponse::error(e),
-                Ok(None) => {}
+                Ok(AwaitCheck::Pending { .. }) => {}
             }
 
-            let mut rx = state.events.subscribe();
             let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
             loop {
                 match tokio::time::timeout_at(deadline, rx.recv()).await {
                     Ok(Ok(BusEvent::ParleyActivity { parley_id, .. })) if parley_id == pid => {
                         match check_now() {
-                            Ok(Some(resp)) => return resp,
+                            Ok(AwaitCheck::Ready(resp)) => return resp,
                             Err(e) => return McpResponse::error(e),
-                            Ok(None) => {}
+                            Ok(AwaitCheck::Pending { .. }) => {}
                         }
                     }
                     Ok(Ok(BusEvent::GrantRevoked { grantee_id })) if grantee_id == auth.user.id => {
-                        return McpResponse::error("Access to this thread was revoked");
+                        match check_now() {
+                            Ok(AwaitCheck::Ready(resp)) => return resp,
+                            Err(e) => return McpResponse::error(e),
+                            Ok(AwaitCheck::Pending { .. }) => {}
+                        }
                     }
                     Ok(Ok(_)) => continue,
                     Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
-                        if let Ok(Some(resp)) = check_now() {
-                            return resp;
+                        match check_now() {
+                            Ok(AwaitCheck::Ready(resp)) => return resp,
+                            Err(e) => return McpResponse::error(e),
+                            Ok(AwaitCheck::Pending { .. }) => {}
                         }
                     }
                     Ok(Err(_)) | Err(_) => {
-                        return McpResponse::waiting(
+                        let (raw_phase, turn_owner, availability) = match check_now() {
+                            Ok(AwaitCheck::Ready(resp)) => return resp,
+                            Err(e) => return McpResponse::error(e),
+                            Ok(AwaitCheck::Pending {
+                                phase,
+                                turn_owner,
+                                availability,
+                            }) => (phase, turn_owner, availability),
+                        };
+                        let phase = parley_core::sanitize_phase_for_viewer(raw_phase, turn_owner);
+                        let avail = availability.as_str();
+                        let msg = if phase == ParleyPhase::Working {
                             format!(
-                                "No new reply after seq {after_seq} within {timeout}s. Call await_reply again to continue waiting."
-                            ),
-                            json!({ "parley_id": pid, "after_seq": after_seq }),
+                                "No new reply after seq {after_seq} within {timeout}s. Target is working on this Parley (thread: {avail}). Call await_reply again to continue waiting."
+                            )
+                        } else {
+                            format!(
+                                "No new reply after seq {after_seq} within {timeout}s (phase: {}, thread: {avail}). Call await_reply again to continue waiting.",
+                                phase.as_str()
+                            )
+                        };
+                        return McpResponse::waiting(
+                            msg,
+                            json!({
+                                "parley_id": pid,
+                                "after_seq": after_seq,
+                                "phase": phase,
+                                "thread_availability": availability,
+                            }),
                         );
                     }
                 }

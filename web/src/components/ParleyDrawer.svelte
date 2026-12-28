@@ -2,6 +2,7 @@
   import { fade, fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import {
+    isPeerWorking,
     NUDGE_PRESETS,
     PING_CHANNELS,
     projectColumn,
@@ -123,8 +124,12 @@
               class:working={col === "working"}
               class:live={col === "resolved"}
             >
+              {#if col === "working"}<span class="work-dot" aria-hidden="true"></span>{/if}
               {col.replace(/_/g, " ")}
             </span>
+            {#if isPeerWorking(parley)}
+              <span class="badge working"><span class="work-dot" aria-hidden="true"></span>Working</span>
+            {/if}
           </div>
         </div>
         <button

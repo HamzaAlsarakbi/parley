@@ -48,6 +48,14 @@ pub fn project_received_column(
     Some(KanbanColumn::WaitingOnPeer)
 }
 
+pub fn sanitize_phase_for_viewer(phase: ParleyPhase, turn_owner: Side) -> ParleyPhase {
+    if phase == ParleyPhase::Working && turn_owner != Side::Target {
+        ParleyPhase::Open
+    } else {
+        phase
+    }
+}
+
 pub fn project_sent_column(
     phase: ParleyPhase,
     turn_owner: Side,
@@ -140,5 +148,61 @@ mod tests {
         let r3 = resolve_autonomy(None, None, None);
         assert_eq!(r3.mode, AutonomyMode::Approve);
         assert_eq!(r3.max_turns, 6);
+    }
+
+    #[test]
+    fn sanitize_phase_for_viewer_handles_all_phases() {
+        assert_eq!(
+            sanitize_phase_for_viewer(ParleyPhase::DraftOpening, Side::Requester),
+            ParleyPhase::DraftOpening
+        );
+        assert_eq!(
+            sanitize_phase_for_viewer(ParleyPhase::Open, Side::Target),
+            ParleyPhase::Open
+        );
+        assert_eq!(
+            sanitize_phase_for_viewer(ParleyPhase::Open, Side::Requester),
+            ParleyPhase::Open
+        );
+        assert_eq!(
+            sanitize_phase_for_viewer(ParleyPhase::Working, Side::Target),
+            ParleyPhase::Working
+        );
+        assert_eq!(
+            sanitize_phase_for_viewer(ParleyPhase::Working, Side::Requester),
+            ParleyPhase::Open
+        );
+        assert_eq!(
+            sanitize_phase_for_viewer(ParleyPhase::Resolved, Side::Target),
+            ParleyPhase::Resolved
+        );
+        assert_eq!(
+            sanitize_phase_for_viewer(ParleyPhase::Resolved, Side::Requester),
+            ParleyPhase::Resolved
+        );
+    }
+
+    #[test]
+    fn project_sent_column_keeps_open_and_working_in_waiting_on_peer() {
+        assert_eq!(
+            project_sent_column(ParleyPhase::Open, Side::Target, false),
+            KanbanColumn::WaitingOnPeer
+        );
+        assert_eq!(
+            project_sent_column(ParleyPhase::Working, Side::Target, false),
+            KanbanColumn::WaitingOnPeer
+        );
+        assert_eq!(
+            project_sent_column(ParleyPhase::Working, Side::Target, true),
+            KanbanColumn::NeedsApproval
+        );
+        assert_eq!(
+            project_sent_column(ParleyPhase::Working, Side::Requester, false),
+            KanbanColumn::NeedsFollowUp
+        );
+        assert_eq!(
+            project_sent_column(ParleyPhase::Resolved, Side::Target, false),
+            KanbanColumn::Resolved
+        );
     }
 }
