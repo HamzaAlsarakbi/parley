@@ -13,6 +13,18 @@
     open = false;
     store.openParley(id);
   }
+
+  function toggleDemoClaim() {
+    open = false;
+    if (store.screen !== "sent" && store.activeParleyId !== "par_202") {
+      store.go("sent");
+    }
+    store.toggleDemoPeerClaim("par_202");
+  }
+
+  const demoClaimed = $derived(
+    store.parleys.find((p) => p.id === "par_202")?.phase === "working"
+  );
 </script>
 
 <div class="mockbar">
@@ -25,6 +37,10 @@
       <button class:on={store.screen === "groups"} onclick={() => jump("groups")}>Groups</button>
       <button onclick={() => jumpParley("par_101")}>Drawer: Needs Approval</button>
       <button onclick={() => jumpParley("par_102")}>Drawer: Turn Cap 6/6</button>
+      <button onclick={() => jumpParley("par_204")}>Drawer: Sent (Working)</button>
+      <button class:on={demoClaimed} onclick={toggleDemoClaim}>
+        {demoClaimed ? "Demo: Unclaim par_202" : "Demo: Peer claims par_202"}
+      </button>
       <button class:on={store.screen === "threads"} onclick={() => jump("threads")}>My threads</button>
       <button class:on={store.screen === "peer-threads"} onclick={() => jump("peer-threads")}>Peer threads</button>
       <button class:on={store.screen === "sharing"} onclick={() => jump("sharing")}>Sharing and Autonomy</button>

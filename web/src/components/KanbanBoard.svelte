@@ -2,7 +2,7 @@
   import { flip } from "svelte/animate";
   import { fade, fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
-  import { projectColumn, store, type ParleyItem } from "../lib/mockStore.svelte";
+  import { isPeerWorking, projectColumn, store, type ParleyItem } from "../lib/mockStore.svelte";
 
   const tab = $derived<"received" | "sent" | "resolved">(
     store.screen === "sent" ? "sent" : store.screen === "resolved" ? "resolved" : "received"
@@ -244,8 +244,8 @@
 
                       {#if capReached}
                         <span class="badge danger">Cap {p.autoTurnsUsed}/{p.maxTurns}</span>
-                      {:else if col.id === "working"}
-                        <span class="badge working">Working</span>
+                      {:else if col.id === "working" || isPeerWorking(p)}
+                        <span class="badge working"><span class="work-dot" aria-hidden="true"></span>Working</span>
                       {:else if col.id === "needs_approval"}
                         <span class="badge seal">Draft</span>
                       {:else if p.autonomyMode === "auto" && p.maxTurns === 0}

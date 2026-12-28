@@ -2,7 +2,7 @@ use crate::auth::{
     AppState, AuthUser, OperatorUser, PendingChallenge, SessionUser, check_origin_for_public_post,
     extract_cookie,
 };
-use crate::db::random_token;
+use crate::db::{ClaimOutcome, random_token};
 use crate::error::{ApiError, ApiResult};
 use crate::events::BusEvent;
 use crate::news;
@@ -1144,18 +1144,54 @@ pub async fn get_parley(
     }
 }
 
+pub(crate) fn publish_claim_events(
+    state: &AppState,
+    actor_id: &str,
+    parley_id: &str,
+    requester_user_id: &str,
+    target_thread_id: &str,
+) {
+    let payload = json!({ "parley_id": parley_id, "phase": "working" });
+    state
+        .events
+        .publish_dashboard(actor_id, "parley.updated", payload.clone());
+    if requester_user_id != actor_id
+        && state
+            .db
+            .has_thread_access(requester_user_id, target_thread_id)
+            .unwrap_or(false)
+    {
+        state
+            .events
+            .publish_dashboard(requester_user_id, "parley.updated", payload);
+    }
+}
+
 pub async fn claim_parley(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let claimed = state.db.claim_parley(&auth.user.id, &id)?;
-    if claimed {
-        state
-            .events
-            .publish_dashboard(&auth.user.id, "parley.updated", json!({ "parley_id": id }));
+    match state.db.claim_parley(&auth.user.id, &id)? {
+        ClaimOutcome::Claimed {
+            requester_user_id,
+            target_thread_id,
+        } => {
+            publish_claim_events(
+                &state,
+                &auth.user.id,
+                &id,
+                &requester_user_id,
+                &target_thread_id,
+            );
+            Ok(Json(json!({ "claimed": true })))
+        }
+        ClaimOutcome::NotInInbox => Ok(Json(json!({ "claimed": false }))),
+        ClaimOutcome::Forbidden => Err(ApiError::Forbidden(
+            "Only the target thread owner can claim this Parley".into(),
+        )),
+        ClaimOutcome::NotFound => Err(ApiError::NotFound("Parley not found".into())),
     }
-    Ok(Json(json!({ "claimed": claimed })))
 }
 
 #[derive(Deserialize)]

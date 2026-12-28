@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import { fade, scale } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
-  import { projectColumn, store } from "../lib/mockStore.svelte";
+  import { isPeerWorking, projectColumn, store } from "../lib/mockStore.svelte";
   import { fuzzy, segments } from "../lib/fuzzy";
 
   type IconKind = "parley" | "group" | "thread" | "peer" | "spark" | "chat" | "board" | "settings" | "operator" | "token" | "logout";
@@ -42,7 +42,7 @@
       if (col === "needs_approval") {
         badge = "draft";
         badgeTone = "seal";
-      } else if (col === "working") {
+      } else if (col === "working" || isPeerWorking(p)) {
         badge = "working";
         badgeTone = "working";
       } else if (col === "resolved") {
@@ -408,6 +408,7 @@
                   class:working={x.badgeTone === "working"}
                   class:danger={x.badgeTone === "danger"}
                 >
+                  {#if x.badgeTone === "working"}<span class="work-dot" aria-hidden="true"></span>{/if}
                   {x.badge}
                 </span>
               {/if}

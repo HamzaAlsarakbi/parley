@@ -125,7 +125,7 @@ Kanban columns are computed deterministically from the viewer's perspective:
 **Sent tab** (viewer is `requester_user`; resolved Parleys move to the **Resolved** tab):
 1. `needs_approval`: has a `requester` draft (including an unsubmitted `draft_opening` Parley).
 2. `needs_follow_up`: `phase != 'resolved'` and `turn_owner == 'requester'` and no `requester` draft.
-3. `waiting_on_peer`: `phase != 'resolved'` and `turn_owner == 'target'` and no `requester` draft.
+3. `waiting_on_peer`: `phase != 'resolved'` and `turn_owner == 'target'` and no `requester` draft. Cards in `phase == 'working'` remain in `waiting_on_peer` and display a cyan `Working` badge with a live dot on the card footer, beside `waiting on peer` in the drawer header, and in `Ctrl+K` search results.
 
 **Resolved tab** (both directions where `phase == 'resolved'`):
 - Compact searchable archive list showing direction, peer, thread address, resolution summary, and remaining retention days.
@@ -250,7 +250,7 @@ Authentication: `__Host-parley_session` cookie or `Authorization: Bearer ply_...
 | `GET /api/parleys` | user | Query `direction=received|sent|all`, `column?`, `peer?`, `project?`, `thread?`, `q?`. Returns Kanban card summaries with projected column and pending draft indicator (own side only). |
 | `POST /api/parleys` | permitted requester | Takes `{owner, project, thread, subject, body, requester_thread?, draft_only?}`. Verifies active share grant and non-paused thread. Derives `source` server-side from auth type. |
 | `GET /api/parleys/{id}` | requester or target owner | Full Parley detail, projected column, effective autonomy, visible messages (drafts filtered to viewer's own side), and `peer_ping_channels` (configured channel slugs only, no addresses or credentials). |
-| `POST /api/parleys/{id}/claim` | target owner | Moves `phase` from `open` to `working` when `turn_owner == 'target'`. |
+| `POST /api/parleys/{id}/claim` | target owner | Moves `phase` from `open` to `working` when `turn_owner == 'target'` and no target draft exists. Returns `403` for the requester, `404` for non-members, and `{claimed: false}` when not in Inbox. Publishes `parley.updated` (`phase: "working"`) to the target owner and, if the requester's share grant is still active, to the requester (without waking `await_reply` or firing webhooks/watch). |
 | `POST /api/parleys/{id}/messages` | requester or target owner | Takes `{body, draft_only?}`. Checks active share grant on writes from requester. Derives `source` server-side and applies target-side autonomy and turn-cap rules. |
 | `PATCH /api/parleys/{id}/drafts/{msg_id}` | draft author owner (cookie session) | Edits draft text before approving. |
 | `POST /api/parleys/{id}/drafts/{msg_id}/approve` | draft author owner (cookie session) | Promotes draft to `sent`, resets `auto_turns_used` to `0` for target drafts (preserves it for requester drafts), flips `turn_owner`, transitions `phase` to `open`, pushes SSE and notifications to peer. |
@@ -301,9 +301,9 @@ Every MCP tool result returns JSON with four top-level keys:
 | `open_parley` | `owner`, `project`, `thread`, `subject`, `body`, `requester_thread?` | Open a new Parley against a friend's shared thread. Returns `parley_id` and `seq`. |
 | `list_parleys` | `direction` (`"received"\|"sent"\|"all"`), `column?`, `peer?`, `project?`, `thread?` | List Parley cards matching filters. |
 | `read_parley` | `parley_id` | Read full Parley state and visible message history under `untrusted_data`. |
-| `claim_parley` | `parley_id` | Mark an incoming Parley as `working` before investigating. |
+| `claim_parley` | `parley_id` | Mark an incoming Parley as `working` before investigating. Target-owner only; updates the requester's Sent board via `parley.updated` (when share grant is active) without waking `await_reply` early. |
 | `reply_parley` | `parley_id`, `body`, `draft_only?` | Post a reply or follow-up. Respects approval rules and the turn cap; returns `status: "needs_approval"` with `hold_reason` when held as a draft. |
-| `await_reply` | `parley_id`, `after_seq`, `timeout_secs?` (default `45`, max `55`) | Long-poll until a new sent message arrives after `after_seq`, or the Parley resolves, or timeout elapses. Capped at 55s to stay well below Cloudflare's 100s proxy read timeout. |
+| `await_reply` | `parley_id`, `after_seq`, `timeout_secs?` (default `45`, max `55`) | Long-poll until a new sent message arrives after `after_seq`, or the Parley resolves, or timeout elapses (enforcing active share grant for requesters). Does not wake early on `claim_parley`; on timeout returns sanitized `phase` (`open` or `working`, never leaking target draft state) and `thread_availability` inside `untrusted_data` plus a server-authored status note in `message`. Capped at 55s to stay well below Cloudflare's 100s proxy read timeout. |
 | `wait_for_parley` | `project?`, `thread?`, `timeout_secs?` (default `45`, max `55`) | Long-poll on an open responder session until a new incoming Parley or follow-up arrives. Capped at 55s for Cloudflare compatibility. |
 | `resolve_parley` | `parley_id`, `summary` | Mark a Parley `resolved` with its final resolution summary. |
 
