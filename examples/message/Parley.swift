@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 struct Destination: Hashable, Decodable {
     let owner, project, slug: String
@@ -64,6 +69,7 @@ struct Draft {
 struct Parley {
     let executable: URL
     enum Failure: Error { case unavailable, refused, invalid }
+    private static let ignoreSigpipe: Void = { _ = signal(SIGPIPE, SIG_IGN) }()
     private struct Reply<T: Decodable>: Decodable {
         struct Result: Decodable {
             struct Content: Decodable {
@@ -91,10 +97,14 @@ struct Parley {
         try process.run()
         let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: timeout)
-        defer { timeout.cancel() }
+        defer {
+            timeout.cancel()
+            if process.isRunning { process.terminate() }
+        }
+        _ = Self.ignoreSigpipe
         try input.fileHandleForWriting.write(contentsOf: data)
         try input.fileHandleForWriting.close()
-        let bytes = output.fileHandleForReading.readDataToEndOfFile()
+        let bytes = try output.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw Failure.unavailable }
         let content = try JSONDecoder().decode(Reply<T>.self, from: bytes).result.structuredContent

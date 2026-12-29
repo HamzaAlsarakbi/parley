@@ -7,10 +7,13 @@ if [[ ! -x "$cli" || -e "$app" ]]; then
     echo "Provide an installed PARLEY_CLI and a new app path." >&2
     exit 1
 fi
-mkdir -p "$app/Contents/"{MacOS,Resources}
-swiftc -O -swift-version 5 -enable-bare-slash-regex Parley.swift Composer.swift -o "$app/Contents/MacOS/ParleyMessage"
-install -m 755 "$cli" "$app/Contents/Resources/parley"
-info="$app/Contents/Info.plist"
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+stage="$tmpdir/Parley Message.app"
+mkdir -p "$stage/Contents/"{MacOS,Resources}
+swiftc -O -swift-version 5 -enable-bare-slash-regex Parley.swift Composer.swift -o "$stage/Contents/MacOS/ParleyMessage"
+install -m 755 "$cli" "$stage/Contents/Resources/parley"
+info="$stage/Contents/Info.plist"
 plutil -create xml1 "$info"
 plutil -insert CFBundleIdentifier -string com.parley.message "$info"
 plutil -insert CFBundleExecutable -string ParleyMessage "$info"
@@ -23,4 +26,6 @@ fi
 if [[ -n "${PARLEY_REPLY_TO:-}" ]]; then
     plutil -insert ParleyReplyTo -string "$PARLEY_REPLY_TO" "$info"
 fi
-codesign --force --sign - "$app"
+codesign --force --sign - "$stage"
+mkdir -p "$(dirname "$app")"
+mv "$stage" "$app"
