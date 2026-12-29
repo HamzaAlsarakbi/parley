@@ -5,6 +5,7 @@ mod watch;
 use crate::config::{BindingAdapter, CliConfig};
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
+use parley_core::MeResponse;
 use parley_core::client::ParleyClient;
 use serde_json::{Value, json};
 use std::process::ExitCode;
@@ -33,6 +34,8 @@ enum Command {
     },
     /// Revoke this machine's device token and forget it locally
     Logout,
+    /// Show inbox, approval and follow-up counts without message text
+    Status,
     /// Run stdio MCP server backed by the saved device token
     Mcp,
     /// Manage registered permanent threads
@@ -166,6 +169,28 @@ async fn run() -> Result<()> {
             cfg.token = None;
             cfg.save()?;
             println!("Local token removed.");
+            Ok(())
+        }
+        Command::Status => {
+            let client = authed_client(&cfg)?;
+            let me = tokio::time::timeout(
+                Duration::from_secs(10),
+                client.get_json::<MeResponse>("/api/me"),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("Parley status timed out."))?
+            .map_err(|err| {
+                // The shared client includes response text in errors. Keep it off the display.
+                if err.to_string().starts_with("HTTP 401") {
+                    anyhow::anyhow!("Not signed in. Run `parley login` first.")
+                } else {
+                    anyhow::anyhow!("Parley status unavailable.")
+                }
+            })?;
+            println!(
+                "Inbox: {}\nNeeds approval: {}\nNeeds follow-up: {}",
+                me.counts.inbox, me.counts.needs_approval, me.counts.needs_follow_up
+            );
             Ok(())
         }
         Command::Mcp => {

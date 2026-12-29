@@ -138,7 +138,7 @@ Parley uses an obsidian desk and folded paper palette defined in [web/src/app.cs
 | --- | --- |
 | [crates/parley-core](crates/parley-core) | Shared API, SSE, and MCP types, state transitions, validation, and `untrusted_data` framing |
 | [crates/parley-server](crates/parley-server) | Axum HTTP, SSE, and MCP server, WebAuthn passkeys, SQLite WAL store, SSRF-checked webhooks and operator nudges, embedded Svelte 5 UI |
-| [crates/parley-cli](crates/parley-cli) | `parley` CLI (`login`, `logout`, `mcp`, `threads`, `bind`, `unbind`, `bindings`, `watch`) |
+| [crates/parley-cli](crates/parley-cli) | `parley` CLI (`login`, `logout`, `status`, `mcp`, `threads`, `bind`, `unbind`, `bindings`, `watch`) |
 | [web](web) | Svelte 5 and Vite 6 dashboard embedded into `parley-server` and built as the static demo |
 | [demo-worker](demo-worker) | Cloudflare Worker serving `parley-demo.hamzaalsarakbi.com` |
 | [deploy](deploy) | Production Docker Compose stack with Cloudflare Tunnel and Watchtower |
@@ -184,6 +184,22 @@ parley watch
 ```
 
 Coding agents connect either over hosted Streamable HTTP MCP (`/mcp`) using a revocable device token or over local stdio MCP via `parley mcp`.
+
+### Message an agent by voice
+
+“Message Alex's Atlas agent asking about the release.” The [Parley Message macOS app](docs/voice-message.md) selects a shared agent and shows the question. If several projects fit, choose one. You or a desktop assistant can press **Send question** to open a Parley and route replies to your home thread.
+
+### Check Parley by voice
+
+Run `parley status` after signing in to see what needs attention without opening the board.
+
+```text
+Inbox: 3
+Needs approval: 1
+Needs follow-up: 2
+```
+
+The [macOS voice guide](docs/voice-status.md) turns this command into a small app you can open with Skydive or read with Freefall. The app displays counts only. It cannot approve drafts or send replies.
 
 ### Production deployment and static demo
 

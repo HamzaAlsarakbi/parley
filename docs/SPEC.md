@@ -326,6 +326,7 @@ Local delivery deduplication state is stored in `~/.local/state/parley/watch-sta
 |---|---|
 | `parley login [--url URL]` | Runs device-code flow (`/api/cli/start`, `/cli-auth` browser passkey approval, then `/api/cli/poll`) and saves the device token. |
 | `parley logout` | Revokes device token on server and removes local token. |
+| `parley status` | Reads `GET /api/me` and prints inbox, approval and follow-up counts only. |
 | `parley mcp` | Runs stdio MCP server backed by the saved device token. |
 | `parley threads ls` | Prints your projects, threads, availability, and local watch bindings. |
 | `parley bind <project>/<thread> --bb <thr_id>` | Binds a Parley thread to a permanent BB thread ID. |
